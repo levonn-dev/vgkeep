@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/levonn-dev/vgkeep/libs/go/pgkit"
 )
@@ -96,6 +97,7 @@ func (r *errAfterRows) FieldDescriptions() []pgconn.FieldDescription { return ni
 func (r *errAfterRows) Values() ([]any, error)                       { return nil, nil }
 func (r *errAfterRows) RawValues() [][]byte                          { return nil }
 func (r *errAfterRows) Conn() *pgx.Conn                              { return nil }
+func (r *errAfterRows) TypeMap() *pgtype.Map                         { return nil }
 
 func (r *errAfterRows) Next() bool {
 	if r.i >= r.n {

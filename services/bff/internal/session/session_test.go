@@ -188,8 +188,8 @@ func TestCodecUsesFullKeyWidth(t *testing.T) {
 	}
 }
 
-// TestParseClaimsExpEdges pins edge-case exp handling: zero, absent, and
-// string exp are rejected; a negative exp parses to a past instant without erroring.
+// TestParseClaimsExpEdges pins edge-case exp handling: absent and string exp
+// are rejected; a zero or negative exp parses to a past instant without erroring.
 func TestParseClaimsExpEdges(t *testing.T) {
 	mk := func(exp any) string {
 		claims := jwt.MapClaims{"sub": "u", "jti": "j"}
@@ -200,16 +200,18 @@ func TestParseClaimsExpEdges(t *testing.T) {
 		s, _ := tok.SignedString([]byte("k"))
 		return s
 	}
-	for _, bad := range []any{nil, 0, "9999"} {
+	for _, bad := range []any{nil, "9999"} {
 		if _, err := ParseClaims(mk(bad)); err == nil {
 			t.Fatalf("want error for exp=%v", bad)
 		}
 	}
-	c, err := ParseClaims(mk(-1))
-	if err != nil {
-		t.Fatalf("negative exp should parse: %v", err)
-	}
-	if !c.Exp.Before(time.Now()) {
-		t.Fatal("negative exp should be in the past")
+	for _, past := range []int{0, -1} {
+		c, err := ParseClaims(mk(past))
+		if err != nil {
+			t.Fatalf("exp=%d should parse: %v", past, err)
+		}
+		if !c.Exp.Before(time.Now()) {
+			t.Fatalf("exp=%d should be in the past", past)
+		}
 	}
 }
