@@ -48,7 +48,7 @@ test('admin fixes a cleared mapping end to end', async ({ page }) => {
   // --- Look the product up on the admin page and clear its mapping.
   await page.getByRole('link', { name: 'Admin', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Admin' })).toBeVisible()
-  await expect(page.getByText(/\d+ unmatched products/)).toBeVisible()
+  await expect(page.getByText(/\d+ unmatched products?/)).toBeVisible()
 
   const lookup = page.getByRole('region', { name: 'Product lookup' })
   await lookup.getByRole('textbox', { name: 'Product id' }).fill(productId)
