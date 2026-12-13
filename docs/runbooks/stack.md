@@ -109,10 +109,10 @@ task run                # tilt up: builds images, deploys charts, port-forwards
 Works against any local Kubernetes context (docker-desktop, kind, k3d,
 minikube); add yours to `allow_k8s_contexts` in the Tiltfile if it is
 not listed. `bootstrap:cluster` is idempotent and applies the
-kube-prometheus-stack CRDs by hand (`helm show crds ... | kubectl
-apply --server-side`) because helm only installs a chart's `crds/` on
-first install; re-run it on chart version bumps. `task run` holds the
-foreground with every port-forward below; Ctrl-C stops it.
+kube-prometheus-stack and APISIX CRDs by hand (`helm show crds ... |
+kubectl apply --server-side`) because helm only installs a chart's
+`crds/` on first install; re-run it on chart version bumps. `task run`
+holds the foreground with every port-forward below; Ctrl-C stops it.
 
 ## Teardown
 
@@ -124,11 +124,11 @@ task bootstrap:cluster:down  # remove the platform: helm uninstalls + the vg-pla
 
 What each tier preserves:
 
-| Command                       | Removes                                                   | Survives                                                                                                                                      |
-| ----------------------------- | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `task down`                   | running Tilt resources                                    | vgkeep namespace, datastore PVCs, issued TLS secrets, the platform                                                                            |
-| `task nuke`                   | vgkeep namespace, its PVCs and TLS secrets                | the platform (vg-platform), CRDs                                                                                                              |
-| `task bootstrap:cluster:down` | both platform helm releases and the vg-platform namespace | cert-manager and APISIX ingress CRDs (re-adopted by the next bootstrap), the hand-applied kps CRDs, the vgkeep namespace and everything in it |
+| Command                       | Removes                                                   | Survives                                                                                                                                                                                                   |
+| ----------------------------- | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `task down`                   | running Tilt resources                                    | vgkeep namespace, datastore PVCs, issued TLS secrets, the platform                                                                                                                                         |
+| `task nuke`                   | vgkeep namespace, its PVCs and TLS secrets                | the platform (vg-platform), CRDs                                                                                                                                                                           |
+| `task bootstrap:cluster:down` | both platform helm releases and the vg-platform namespace | cert-manager, Gateway API (with its safe-upgrades admission policy) and APISIX CRDs (re-adopted or re-applied by the next bootstrap), the hand-applied kps CRDs, the vgkeep namespace and everything in it |
 
 Reinstalling the platform mints a fresh dev CA, and cert-manager does
 not reissue certificates that still match their specs, so TLS secrets
@@ -327,20 +327,20 @@ panel plots the same sum; the per-exporter breakdown needs Explore
 against Prometheus:
 
 1. Run `sum by (exporter) (rate({__name__=~"otelcol_exporter_(send|enqueue)_failed_.*"}[5m]))`
-   to see which exporter (otlp, prometheusremotewrite) is failing.
+   to see which exporter (otlp_grpc, otlp_http, prometheus_remote_write) is failing.
 2. Check whether the matching backend pod (kps-prometheus, loki,
    jaeger) is down or unreachable; that is the most common cause.
-3. For prometheusremotewrite failures with "400 out of order sample"
+3. For prometheus_remote_write failures with "400 out of order sample"
    in the gateway log (prometheus-kps names the series): browser
    telemetry relayed by the bff collapses every concurrent browser
    session into one series set stamped with the bff pod's identity,
    so their independent client clocks interleave under parallel
    browser load. Two settings absorb this and both live in the
-   platform values: the exporter's remote_write_queue runs one
-   consumer (in-order delivery), and Prometheus keeps a 30m
-   tsdb.outOfOrderTimeWindow (multi-producer tolerance). If it fires
-   anyway, read the rejected series names from the prometheus-kps log
-   before touching either knob.
+   platform values: the exporter sends one request at a time
+   (max_batch_request_parallelism, in-order delivery), and Prometheus
+   keeps a 30m tsdb.outOfOrderTimeWindow (multi-producer tolerance). If
+   it fires anyway, read the rejected series names from the
+   prometheus-kps log before touching either knob.
 4. If every exporter is affected at once, check the otel-gateway pod
    for a memory_limiter processor refusing data under memory pressure.
 5. Check the Pod details dashboard (vg-pod-details) for the

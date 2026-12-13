@@ -5,31 +5,33 @@ type: application
 version: 0.1.0
 dependencies:
   - name: cert-manager
-    version: v1.16.2
+    version: v1.21.3
     repository: https://charts.jetstack.io
   - name: external-secrets
-    version: 0.12.1
+    version: 2.15.0
     repository: https://charts.external-secrets.io
   - name: apisix
-    version: 2.14.1
+    version: 3.1.0
     repository: https://charts.apiseven.com
   - name: kube-prometheus-stack
-    version: 87.10.1
+    version: 96.2.1
     repository: https://prometheus-community.github.io/helm-charts
   - name: loki
-    version: 6.55.0
-    repository: https://grafana.github.io/helm-charts
+    version: 22.0.1
+    repository: https://grafana-community.github.io/helm-charts
+  # Held at the last chart shipping Jaeger 2.20: later releases drop the v1 query API that Grafana's Jaeger
+  # datasource still searches through.
   - name: jaeger
-    version: 4.11.1
+    version: 4.13.1
     repository: https://jaegertracing.github.io/helm-charts
   - name: grafana
-    version: 10.5.15
-    repository: https://grafana.github.io/helm-charts
+    version: 15.0.0
+    repository: https://grafana-community.github.io/helm-charts
   - name: opentelemetry-collector
-    version: 0.162.0
+    version: 0.184.3
     repository: https://open-telemetry.github.io/opentelemetry-helm-charts
     alias: otel-agent
   - name: opentelemetry-collector
-    version: 0.162.0
+    version: 0.184.3
     repository: https://open-telemetry.github.io/opentelemetry-helm-charts
     alias: otel-gateway

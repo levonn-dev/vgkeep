@@ -7,9 +7,6 @@ apisix:
   # Dev reaches the gateway via kubectl port-forward; LoadBalancer/NodePort behavior varies across clusters.
   service:
     type: ClusterIP
-    # Chart defaults externalTrafficPolicy to Cluster, invalid on ClusterIP; empty emits a YAML null, which
-    # admission treats as unset. Drop this override if the gateway type changes to NodePort/LoadBalancer.
-    externalTrafficPolicy: ""
   # Single-node etcd: dev tier, no HA; accepted trade-off of the bundled etcd-backed APISIX mode.
   etcd:
     replicaCount: 1
@@ -17,23 +14,11 @@ apisix:
     # dev etcd has no obsolete members to remove anyway.
     preUpgradeJob:
       enabled: false
+  # IngressClass apisix points at the GatewayProxy the chart creates, wired to its admin Service and the admin key
+  # it generates into the vg-platform-apisix-admin-credentials Secret; routes opt in via spec.ingressClassName: apisix.
   ingress-controller:
     enabled: true
-    # Controller 2.x IngressClass apisix plus a default GatewayProxy; routes opt in via spec.ingressClassName: apisix.
-    gatewayProxy:
-      createDefault: true
-      provider:
-        controlPlane:
-          service:
-            name: vg-platform-apisix-admin
-            port: 9180
-          auth:
-            type: AdminKey
-            adminKey:
-              # Chart's default admin key; fine for dev since the admin API is ClusterIP-only, never gateway-exposed.
-              # Production must override this together with apisix.admin.credentials.admin.
-              value: edd1c9f034335f136f87ad84b625c8f1
-    # Disabled: webhook validation needs APISIX 3.17+; this release runs 3.16.
+    # Off, the chart default: enabling it registers a cluster-wide ValidatingWebhookConfiguration.
     webhook:
       enabled: false
   # Top-level key (sibling of service/etcd/ingress-controller), not the inner apisix: block below;
@@ -69,8 +54,14 @@ kube-prometheus-stack:
   kubeProxy:
     enabled: false
   prometheus:
+    # Kubelet, apiserver and CoreDNS scrapes authenticate with the pod's rotating projected token, not a
+    # non-expiring service-account token Secret.
+    serviceAccount:
+      createTokenSecret: false
+    controlPlaneScrapeClass:
+      enabled: true
     prometheusSpec:
-      # The OTel gateway pushes metrics here (prometheusremotewrite).
+      # The OTel gateway pushes metrics here (prometheus_remote_write).
       enableRemoteWriteReceiver: true
       # Browser telemetry relayed by the bff shares one series identity across concurrent sessions; without a
       # tolerance window, out-of-order samples from interleaved client clocks are rejected and dropped.
@@ -102,7 +93,7 @@ kube-prometheus-stack:
                 storage: 2Gi
 loki:
   fullnameOverride: loki
-  deploymentMode: SingleBinary
+  deploymentMode: Monolithic
   loki:
     auth_enabled: false
     commonConfig:
@@ -126,7 +117,7 @@ loki:
     persistence:
       enabled: true
       size: 2Gi
-  # Zero out the scalable-mode targets; SingleBinary owns everything.
+  # Zero out the scalable-mode targets; the monolithic singleBinary owns everything.
   read:
     replicas: 0
   write:
@@ -144,10 +135,6 @@ loki:
   resultsCache:
     enabled: false
   monitoring:
-    selfMonitoring:
-      enabled: false
-      grafanaAgent:
-        installOperator: false
     serviceMonitor:
       enabled: false
 jaeger:
@@ -159,11 +146,11 @@ jaeger:
       limits:
         memory: 512Mi
   # userconfig's --config REPLACES the embedded all-in-one config wholesale; this is a verbatim copy of
-  # jaegertracing/jaeger:2.19.0's cmd/jaeger/internal/all-in-one.yaml, changed only to cap max_traces at 25000
+  # jaegertracing/jaeger:2.20.0's cmd/jaeger/internal/all-in-one.yaml, changed only to cap max_traces at 25000
   # (was 100000): the default overruns the 512Mi limit and OOM-kills lost every stored trace. Re-sync on image upgrades.
   userconfig:
     service:
-      extensions: [jaeger_storage, jaeger_query, jaeger_mcp, remote_sampling, healthcheckv2, expvar, zpages]
+      extensions: [jaeger_storage, jaeger_query, remote_sampling, healthcheckv2, expvar, zpages]
       pipelines:
         traces:
           receivers: [otlp, jaeger, zipkin]
@@ -186,9 +173,8 @@ jaeger:
       jaeger_query:
         storage:
           traces: some_storage
-      jaeger_mcp:
-        http:
-          endpoint: "${env:JAEGER_LISTEN_HOST:-localhost}:16687"
+        ai:
+          enable_mcp: true
       jaeger_storage:
         backends:
           some_storage:
@@ -330,13 +316,13 @@ otel-agent:
   mode: daemonset
   image:
     repository: otel/opentelemetry-collector-contrib
-  # Adds the k8sattributes processor and its RBAC; stamps k8s.pod.name/k8s.namespace.name onto everything passing through.
+  # Adds the k8s_attributes processor and its RBAC; stamps k8s.pod.name/k8s.namespace.name onto everything passing through.
   presets:
     kubernetesAttributes:
       enabled: true
   config:
     exporters:
-      otlp:
+      otlp_grpc:
         endpoint: otel-gateway:4317
         tls:
           insecure: true
@@ -344,16 +330,16 @@ otel-agent:
       pipelines:
         traces:
           receivers: [otlp]
-          processors: [k8sattributes, batch]
-          exporters: [otlp]
+          processors: [k8s_attributes, batch]
+          exporters: [otlp_grpc]
         metrics:
           receivers: [otlp]
-          processors: [k8sattributes, batch]
-          exporters: [otlp]
+          processors: [k8s_attributes, batch]
+          exporters: [otlp_grpc]
         logs:
           receivers: [otlp]
-          processors: [k8sattributes, batch]
-          exporters: [otlp]
+          processors: [k8s_attributes, batch]
+          exporters: [otlp_grpc]
   ports:
     jaeger-compact:
       enabled: false
@@ -390,18 +376,18 @@ otel-gateway:
         limit_percentage: 80
         spike_limit_percentage: 25
     exporters:
-      prometheusremotewrite:
-        endpoint: http://kps-prometheus:9090/api/v1/write
+      prometheus_remote_write:
+        http:
+          endpoint: http://kps-prometheus:9090/api/v1/write
         # Flattens service.name/version/instance.id onto metric labels so dashboard queries avoid target_info joins.
-        resource_to_telemetry_conversion:
-          enabled: true
-        # Remote write needs per-series in-order delivery, but 5 parallel consumers (the default) race under bursty
-        # load and drop points to "400 out of order sample" errors; one consumer serializes the stream at no real throughput cost here.
-        remote_write_queue:
-          num_consumers: 1
-      otlphttp/loki:
+        resource_constant_labels:
+          included: ["*"]
+        # Remote write needs per-series in-order delivery, but 5 parallel requests (the default) race under bursty
+        # load and drop points to "400 out of order sample" errors; one serializes the stream at no real throughput cost here.
+        max_batch_request_parallelism: 1
+      otlp_http/loki:
         endpoint: http://loki:3100/otlp
-      otlp/jaeger:
+      otlp_grpc/jaeger:
         endpoint: jaeger:4317
         tls:
           insecure: true
@@ -410,15 +396,15 @@ otel-gateway:
         traces:
           receivers: [otlp]
           processors: [memory_limiter, batch]
-          exporters: [otlp/jaeger]
+          exporters: [otlp_grpc/jaeger]
         metrics:
           receivers: [otlp]
           processors: [memory_limiter, batch]
-          exporters: [prometheusremotewrite]
+          exporters: [prometheus_remote_write]
         logs:
           receivers: [otlp]
           processors: [memory_limiter, batch]
-          exporters: [otlphttp/loki]
+          exporters: [otlp_http/loki]
   ports:
     jaeger-compact:
       enabled: false

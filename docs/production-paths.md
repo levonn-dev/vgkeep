@@ -89,13 +89,16 @@ credential-less, so there is no existing credential to narrow). Jaeger v2 gets a
 
 ## Edge
 
-The APISIX admin key ships as the chart's well-known default and must
-be overridden in both apisix.admin.credentials.admin and the
-ingress-controller adminKey together, since the two have to match.
-etcd goes from a single dev replica to 3 replicas for quorum. The
-admission webhook needs APISIX >= 3.17 to validate configs before they
-are admitted. The bff NetworkPolicy's gateway admission is already
-pod-scoped (namespace plus an APISIX podSelector), and the gateway
+The APISIX chart generates the admin and viewer keys into the
+vg-platform-apisix-admin-credentials Secret at install, and the bundled
+ingress controller reads the admin key from it. Production supplies
+both keys from its secret store through
+apisix.admin.credentials.secretName. etcd goes from a single dev
+replica to 3 replicas for quorum. The ingress controller's admission
+webhook is off in dev; production turns it on
+(ingress-controller.webhook.enabled) so malformed routes are rejected
+before they are admitted. The bff NetworkPolicy's gateway admission is
+already pod-scoped (namespace plus an APISIX podSelector), and the gateway
 answers 404 on /healthz and /readyz instead of proxying them; note the
 dev cluster's CNI (kindnet) does not enforce NetworkPolicies, so the
 policies are proven by manifest, not by dev-cluster behavior.
@@ -109,10 +112,10 @@ connection never leaves the pod either way.
 
 ## Cluster operations
 
-The kps CRDs are applied server-side by bootstrap and are NOT upgraded
-by helm: the helm show crds | kubectl apply --server-side line has to
-be re-run by hand on every chart version bump, or the next upgrade
-fails against stale CRDs. NetworkPolicies throughout the repo are
+The kps and APISIX CRDs are applied server-side by bootstrap and are
+NOT upgraded by helm: the helm show crds | kubectl apply --server-side
+line has to be re-run by hand on every chart version bump, or the next
+upgrade fails against stale CRDs. NetworkPolicies throughout the repo are
 ingress-only; an egress-lockdown pass is the documented next hardening
 step, not yet done. App pods and the trigger CronJobs run a
 restricted securityContext (runAsNonRoot pinned to the image's numeric

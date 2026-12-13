@@ -68,7 +68,7 @@ SECRET_KEYS = {k: v for k, v in {
 }.items() if v != ''}
 
 k8s_yaml(encode_yaml({
-    'apiVersion': 'external-secrets.io/v1beta1',
+    'apiVersion': 'external-secrets.io/v1',
     'kind': 'ClusterSecretStore',
     'metadata': {'name': 'vg-fake'},
     'spec': {'provider': {'fake': {'data': [

@@ -47,13 +47,14 @@ tasks:
       - helm repo add external-secrets https://charts.external-secrets.io --force-update >/dev/null
       - helm repo add apiseven https://charts.apiseven.com --force-update >/dev/null
       - helm repo add prometheus-community https://prometheus-community.github.io/helm-charts --force-update >/dev/null
-      - helm repo add grafana https://grafana.github.io/helm-charts --force-update >/dev/null
+      - helm repo add grafana-community https://grafana-community.github.io/helm-charts --force-update >/dev/null
       - helm repo add jaegertracing https://jaegertracing.github.io/helm-charts --force-update >/dev/null
       - helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts --force-update >/dev/null
       - helm dependency update deploy/charts/platform
       # helm only applies a chart's crds/ on install, not upgrade, so the
-      # monitoring CRDs are applied by hand here (idempotent).
-      - helm show crds prometheus-community/kube-prometheus-stack --version 87.10.1
+      # monitoring and APISIX CRDs are applied by hand here (idempotent).
+      - for: [prometheus-community/kube-prometheus-stack@96.2.1, apiseven/apisix@3.1.0]
+        cmd: helm show crds {{splitList "@" .ITEM | first}} --version {{splitList "@" .ITEM | last}}
           | kubectl apply --server-side --force-conflicts -f -
       - helm upgrade --install vg-platform deploy/charts/platform
           -n vg-platform --create-namespace --wait --timeout 15m
@@ -69,8 +70,8 @@ tasks:
       # namespace delete would strand. Reverse install order.
       - helm uninstall vg-platform-config -n vg-platform --ignore-not-found
       - helm uninstall vg-platform -n vg-platform --ignore-not-found
-      # cert-manager CRDs (resource-policy: keep) and APISIX's (chart
-      # crds/ dir) survive for reuse. ESO CRDs are templates, so removal
+      # cert-manager and Gateway API CRDs (resource-policy: keep) and APISIX's
+      # (chart crds/ dir) survive for reuse. ESO CRDs are templates, so removal
       # cascades ExternalSecrets/ClusterSecretStores cluster-wide; the
       # delete blocks until finalized, so a re-run cannot race it.
       - kubectl delete namespace vg-platform --ignore-not-found
@@ -129,7 +130,7 @@ tasks:
           helm repo add external-secrets https://charts.external-secrets.io --force-update >/dev/null &&
           helm repo add apiseven https://charts.apiseven.com --force-update >/dev/null &&
           helm repo add prometheus-community https://prometheus-community.github.io/helm-charts --force-update >/dev/null &&
-          helm repo add grafana https://grafana.github.io/helm-charts --force-update >/dev/null &&
+          helm repo add grafana-community https://grafana-community.github.io/helm-charts --force-update >/dev/null &&
           helm repo add jaegertracing https://jaegertracing.github.io/helm-charts --force-update >/dev/null &&
           helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts --force-update >/dev/null &&
           helm dependency build deploy/charts/platform >/dev/null)
@@ -239,10 +240,10 @@ tasks:
     cmds:
       - timeout 2 bash -c '</dev/tcp/127.0.0.1/54329' 2>/dev/null || docker start vgkeep-testpg 2>/dev/null ||
           docker run -d --name vgkeep-testpg -p 127.0.0.1:54329:5432
-          -e POSTGRES_DB=pgtest -e POSTGRES_USER=pgtest -e POSTGRES_PASSWORD=pgtest postgres:17-alpine
+          -e POSTGRES_DB=pgtest -e POSTGRES_USER=pgtest -e POSTGRES_PASSWORD=pgtest postgres:19-alpine
       # --databases 64 = one logical database per test binary, with headroom.
       - timeout 2 bash -c '</dev/tcp/127.0.0.1/63790' 2>/dev/null || docker start vgkeep-testvalkey 2>/dev/null ||
-          docker run -d --name vgkeep-testvalkey -p 127.0.0.1:63790:6379 valkey/valkey:8-alpine valkey-server --databases 64
+          docker run -d --name vgkeep-testvalkey -p 127.0.0.1:63790:6379 valkey/valkey:9-alpine valkey-server --databases 64
       # Postgres publishes its port only after init, so port-open means ready.
       - for port in 54329 63790; do
           for i in $(seq 1 180); do
