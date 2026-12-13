@@ -169,7 +169,7 @@ other service; `/healthz` and `/readyz` stay green regardless.
 
 ## Datastore: social-pg
 
-One Postgres 17 instance, database `social`, user `social`. Schema at
+One Postgres 19 instance, database `social`, user `social`. Schema at
 a glance: `follows` (follower_id, followee_id composite PK, checked
 `follower_id <> followee_id`), `likes` (user_id, shelf_id composite
 PK, denormalized shelf_owner_id so owner-scoped reads and the account

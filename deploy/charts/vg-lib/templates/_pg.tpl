@@ -94,7 +94,7 @@ spec:
       initContainers:
         # postgres requires the TLS key 0600 and owned by postgres (uid 70 alpine); secret mounts are read-only, so copy first.
         - name: tls-perms
-          image: busybox:1.37
+          image: busybox:1.38
           command: ["sh", "-c", "cp /tls-src/* /tls/ && chmod 600 /tls/tls.key && chown 70:70 /tls/*"]
           resources:
             requests: { cpu: 10m, memory: 16Mi }
@@ -135,7 +135,8 @@ spec:
           resources: {{- toYaml .Values.postgres.resources | nindent 12 }}
           volumeMounts:
             - { name: tls, mountPath: /tls }
-            - { name: data, mountPath: /var/lib/postgresql/data }
+            # postgres 18+ images keep PGDATA in a per-major subdirectory of this mount.
+            - { name: data, mountPath: /var/lib/postgresql }
         - name: metrics
           image: {{ .Values.postgres.exporterImage | quote }}
           env:

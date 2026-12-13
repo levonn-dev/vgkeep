@@ -215,7 +215,7 @@ secret's new home).
 
 ## Datastores
 
-Postgres (`enrichment-pg`, StatefulSet, postgres:17-alpine, 1Gi PVC)
+Postgres (`enrichment-pg`, StatefulSet, postgres:19-alpine, 1Gi PVC)
 holds the catalog schema. `products` is one row per catalog product;
 identity is enforced by unique partial indexes: `products_game_identity`
 on (igdb_game_id, platform_igdb_id, pc_product_id) `NULLS NOT DISTINCT`
@@ -252,7 +252,7 @@ Connection facts: TLS verify-full against the in-cluster CA (secret
 service in this stack. The postgres-exporter sidecar serves 9187,
 scraped via ServiceMonitor every 30s (`service` label `enrichment-pg`).
 
-Valkey (`enrichment-valkey`, StatefulSet, valkey:8-alpine) is a pure
+Valkey (`enrichment-valkey`, StatefulSet, valkey:9-alpine) is a pure
 cache: TLS-only listener on 6379, no client cert auth, no persistence
 (`--save ""`, `--appendonly no`, emptyDir), so a restart starts cold
 and everything rebuilds from providers and Postgres. Keys:

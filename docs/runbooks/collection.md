@@ -175,7 +175,7 @@ pricing on reads and 502s the operations that need the catalog
 
 ## Datastores
 
-Postgres (`collection-pg`, StatefulSet, postgres:17-alpine, 1Gi PVC).
+Postgres (`collection-pg`, StatefulSet, postgres:19-alpine, 1Gi PVC).
 The tables: `entries` (one row per physical copy; CHECK constraints
 encode the domain invariants - pricing modes, backlog rank existing
 exactly while status is backlog, condition grades requiring the part,
@@ -197,7 +197,7 @@ init container (see migrate mode above). Connections use TLS
 verify-full against the in-cluster CA (secret `collection-pg-tls`);
 the pod-local postgres-exporter sidecar serves :9187.
 
-Valkey (`collection-valkey`, StatefulSet, valkey/valkey:8-alpine).
+Valkey (`collection-valkey`, StatefulSet, valkey/valkey:9-alpine).
 Per-user keys: `dashboard:v1:<sub>` and
 `dashboard:value_history:v1:<sub>`,
 both marshaled response bodies with the configured TTL, both deleted

@@ -80,7 +80,7 @@ func newTestValkey(t *testing.T) (*redis.Client, string) {
 func testValkeyServer(ctx context.Context) (string, error) {
 	base := os.Getenv("VALKEYTEST_URL")
 	if base == "" {
-		vk, err := tcvalkey.Run(ctx, "valkey/valkey:8-alpine",
+		vk, err := tcvalkey.Run(ctx, "valkey/valkey:9-alpine",
 			testcontainers.WithWaitStrategyAndDeadline(180*time.Second,
 				wait.ForLog("* Ready to accept connections").WithStartupTimeout(180*time.Second)))
 		if err != nil {
@@ -272,7 +272,7 @@ func TestConnectTLSAgainstPrivateCA(t *testing.T) {
 	caPath, certPath, keyPath := writeTestCerts(t, dir)
 
 	req := testcontainers.ContainerRequest{
-		Image:        "valkey/valkey:8-alpine",
+		Image:        "valkey/valkey:9-alpine",
 		ExposedPorts: []string{"6379/tcp"},
 		Files: []testcontainers.ContainerFile{
 			{HostFilePath: caPath, ContainerFilePath: "/tls/ca.crt", FileMode: 0o644},

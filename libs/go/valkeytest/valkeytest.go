@@ -43,11 +43,11 @@ func serverURL(ctx context.Context) (string, error) {
 // terminate it; every other caller leaves cleanup to the reaper.
 var bootedContainer testcontainers.Container
 
-// bootValkey starts a valkey/valkey:8-alpine container and returns its connection URL. The
+// bootValkey starts a valkey/valkey:9-alpine container and returns its connection URL. The
 // readiness wait's deadline is raised from the 60s default to 180s, to outlast dev-host Docker
 // freezes. No Terminate: the testcontainers reaper collects the container when the process exits.
 func bootValkey(ctx context.Context) (string, error) {
-	vk, err := tcvalkey.Run(ctx, "valkey/valkey:8-alpine",
+	vk, err := tcvalkey.Run(ctx, "valkey/valkey:9-alpine",
 		testcontainers.WithWaitStrategyAndDeadline(180*time.Second,
 			wait.ForLog("* Ready to accept connections").WithStartupTimeout(180*time.Second)))
 	if err != nil {

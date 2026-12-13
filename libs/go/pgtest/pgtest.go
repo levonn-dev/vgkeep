@@ -37,14 +37,14 @@ func serverURL(ctx context.Context) (string, error) {
 	return bootPostgres(ctx)
 }
 
-// bootPostgres starts a postgres:17-alpine container and returns its connection URL.
+// bootPostgres starts a postgres:19-alpine container and returns its connection URL.
 // The dual wait strategy (log line seen twice, since postgres restarts after initdb, plus
 // the port accepting connections) is required: either alone flaked under WSL2 Docker networking.
 // No Terminate: the testcontainers reaper collects the container when the process exits.
 func bootPostgres(ctx context.Context) (string, error) {
 	// 180s deadlines outlast multi-minute freezes a loaded dev-host Docker daemon can hit
 	// (WithWaitStrategy alone silently caps the wait at 60s).
-	pg, err := tcpostgres.Run(ctx, "postgres:17-alpine",
+	pg, err := tcpostgres.Run(ctx, "postgres:19-alpine",
 		tcpostgres.WithDatabase("pgtest"), tcpostgres.WithUsername("pgtest"), tcpostgres.WithPassword("pgtest"),
 		testcontainers.WithWaitStrategyAndDeadline(180*time.Second,
 			wait.ForLog("database system is ready to accept connections").

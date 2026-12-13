@@ -21,11 +21,11 @@ resources:
 
 postgres:
   enabled: true            # the prod-path seam: disable + point DATABASE_URL at RDS/CNPG
-  image: postgres:17-alpine
+  image: postgres:19-alpine
   database: social
   username: social
   storage: 1Gi
-  exporterImage: quay.io/prometheuscommunity/postgres-exporter:v0.20.0
+  exporterImage: quay.io/prometheuscommunity/postgres-exporter:v0.21.1
   resources:
     requests: { cpu: 50m, memory: 128Mi }
     limits: { memory: 256Mi }

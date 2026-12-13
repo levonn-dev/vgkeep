@@ -60,7 +60,7 @@ func newTestPostgresURL(t *testing.T) string {
 		return u.String()
 	}
 	// 180s deadlines outlast dev-host Docker freezes; WithWaitStrategy alone caps the wait at 60s.
-	pg, err := tcpostgres.Run(ctx, "postgres:17-alpine",
+	pg, err := tcpostgres.Run(ctx, "postgres:19-alpine",
 		tcpostgres.WithDatabase("t"), tcpostgres.WithUsername("t"), tcpostgres.WithPassword("t"),
 		testcontainers.WithWaitStrategyAndDeadline(180*time.Second,
 			wait.ForLog("database system is ready to accept connections").

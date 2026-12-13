@@ -27,7 +27,7 @@ fx:
 # then POSTs the internal refresh endpoint with that bearer; rotation is via the auth chart's previousTokenEnabled.
 refresh:
   schedule: "0 6 * * *"
-  image: curlimages/curl:8.14.1
+  image: curlimages/curl:8.24.0
 
 resources:
   requests: { cpu: 50m, memory: 64Mi }
@@ -35,11 +35,11 @@ resources:
 
 postgres:
   enabled: true            # the prod-path seam: disable + point DATABASE_URL at RDS/CNPG
-  image: postgres:17-alpine
+  image: postgres:19-alpine
   database: enrichment
   username: enrichment
   storage: 1Gi
-  exporterImage: quay.io/prometheuscommunity/postgres-exporter:v0.20.0
+  exporterImage: quay.io/prometheuscommunity/postgres-exporter:v0.21.1
   resources:
     requests: { cpu: 50m, memory: 128Mi }
     limits: { memory: 256Mi }
@@ -49,8 +49,8 @@ postgres:
 
 valkey:
   enabled: true            # the prod-path seam: disable + point valkeyUrl at a managed cache
-  image: valkey/valkey:8-alpine
-  exporterImage: oliver006/redis_exporter:v1.86.0
+  image: valkey/valkey:9-alpine
+  exporterImage: oliver006/redis_exporter:v1.100.0
   resources:
     requests: { cpu: 50m, memory: 64Mi }
     limits: { memory: 128Mi }

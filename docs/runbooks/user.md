@@ -179,7 +179,7 @@ green; the service never crashes over JWKS.
 
 ## Datastore: user-pg
 
-One Postgres 17 instance, database `user`, user `user`. Schema at a
+One Postgres 19 instance, database `user`, user `user`. Schema at a
 glance: `users` (uuid id, citext unique email, handle with a generated
 `handle_key` fold column backing a unique index, handle_changed_at,
 avatar_url, profile_visibility checked to `private | unlisted |

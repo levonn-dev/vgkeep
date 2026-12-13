@@ -72,7 +72,7 @@ graph LR
     collection[collection] -.->|"JWKS"| auth
     social[social] -.->|"JWKS"| auth
     auth -->|"upsert + roles, service JWT"| user
-    auth -->|"TLS verify-full"| authpg[("auth-pg Postgres 17")]
+    auth -->|"TLS verify-full"| authpg[("auth-pg Postgres 19")]
     auth -->|"discovery, code exchange, JWKS"| google[Google OIDC]
     auth -->|"discovery, code exchange, JWKS"| twitch[Twitch OIDC]
     eso[ExternalSecret auth-secrets] -.->|"signing seed, provider credentials, internal service token"| auth
@@ -235,11 +235,11 @@ Migrations are golang-migrate SQL files embedded in the binary
 `000004_parent_hash_set_null`), applied by the `migrate` init
 container.
 
-Connection facts: single-replica StatefulSet `auth-pg` (postgres:17-alpine,
+Connection facts: single-replica StatefulSet `auth-pg` (postgres:19-alpine,
 1Gi PVC), TLS on with a cert-manager certificate (`auth-pg-tls`, issuer
 `vg-ca`, 2160h duration); the service connects as user `auth` to
 database `auth` with `sslmode=verify-full` against the mounted CA. A
-postgres-exporter sidecar (v0.20.0) serves metrics on 9187 over
+postgres-exporter sidecar (v0.21.1) serves metrics on 9187 over
 pod-local loopback and is scraped through the `auth-pg` ServiceMonitor
 every 30s; the pg NetworkPolicy admits only auth pods on 5432 and
 Prometheus on 9187.

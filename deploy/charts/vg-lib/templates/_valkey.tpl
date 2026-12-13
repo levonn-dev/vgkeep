@@ -97,7 +97,7 @@ spec:
         # Secret mounts are read-only and root-owned; copied and chowned to the valkey user (999:1000 in the
         # alpine image). Valkey does not enforce key permissions like postgres; tight modes by choice.
         - name: tls-perms
-          image: busybox:1.37
+          image: busybox:1.38
           command: ["sh", "-c", "cp /tls-src/* /tls/ && chmod 600 /tls/tls.key && chown 999:1000 /tls/*"]
           resources:
             requests: { cpu: 10m, memory: 16Mi }

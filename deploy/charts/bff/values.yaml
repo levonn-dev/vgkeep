@@ -29,8 +29,8 @@ resources:
 
 valkey:
   enabled: true            # the prod-path seam: disable + point valkeyUrl at a managed cache
-  image: valkey/valkey:8-alpine
-  exporterImage: oliver006/redis_exporter:v1.86.0
+  image: valkey/valkey:9-alpine
+  exporterImage: oliver006/redis_exporter:v1.100.0
   resources:
     requests: { cpu: 50m, memory: 64Mi }
     limits: { memory: 128Mi }

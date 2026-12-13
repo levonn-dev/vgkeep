@@ -21,15 +21,15 @@ resources:
 # then POSTs the internal rematch endpoint with that bearer; scheduled an hour after enrichment's 0 6 refresh to serialize shared provider-budget usage (order doesn't affect correctness).
 rematch:
   schedule: "0 7 * * *"
-  image: curlimages/curl:8.14.1
+  image: curlimages/curl:8.24.0
 
 postgres:
   enabled: true            # the prod-path seam: disable + point DATABASE_URL at RDS/CNPG
-  image: postgres:17-alpine
+  image: postgres:19-alpine
   database: collection
   username: collection
   storage: 1Gi
-  exporterImage: quay.io/prometheuscommunity/postgres-exporter:v0.20.0
+  exporterImage: quay.io/prometheuscommunity/postgres-exporter:v0.21.1
   resources:
     requests: { cpu: 50m, memory: 128Mi }
     limits: { memory: 256Mi }
@@ -39,8 +39,8 @@ postgres:
 
 valkey:
   enabled: true            # the prod-path seam: disable + point valkeyUrl at a managed cache
-  image: valkey/valkey:8-alpine
-  exporterImage: oliver006/redis_exporter:v1.86.0
+  image: valkey/valkey:9-alpine
+  exporterImage: oliver006/redis_exporter:v1.100.0
   resources:
     requests: { cpu: 50m, memory: 64Mi }
     limits: { memory: 128Mi }

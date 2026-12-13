@@ -173,7 +173,7 @@ service still logs JSON to stdout but exports no traces or metrics.
 
 ## Datastore: bff-valkey
 
-A single-replica StatefulSet running `valkey/valkey:8-alpine`, TLS-only
+A single-replica StatefulSet running `valkey/valkey:9-alpine`, TLS-only
 listener on 6379 (cert-manager `vg-ca` issues `bff-valkey-tls`, 2160h
 duration; client cert auth off, the NetworkPolicy gates callers), no AUTH
 user, and no persistence (`--save "" --appendonly no`). A restart empties it
