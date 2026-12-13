@@ -12,13 +12,13 @@ Architecture and diagrams live in `docs/architecture.md`; the documentation inde
 
 ## Prerequisites
 
-- go >=1.26
+- go >=1.27
 - docker
 - kubectl
 - helm >=3.14
 - tilt >=0.33
 - task >=3.38
-- golangci-lint >=2.1
+- golangci-lint >=2.16
 - node 22+ (with npm); for the browser suite, `npx playwright install chromium`
 
 ## Quickstart
