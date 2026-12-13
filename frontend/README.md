@@ -11,7 +11,7 @@ derives for the cluster image, so credits and operator text are absent
 there by design.
 
 The production bundle ships inside the bff image: `services/bff/Dockerfile` builds `frontend/dist` in a
-node:22-alpine stage and embeds it into the Go binary at `services/bff/internal/static`, which serves the
+node:26-alpine stage and embeds it into the Go binary at `services/bff/internal/static`, which serves the
 content-hashed assets with a one-year immutable cache, never caches `index.html`, and answers extensionless
 unknown paths with the app shell so client-side routes survive a full-page load. The SPA holds no token and
 enforces nothing: the session is a bff-owned `HttpOnly` cookie this code cannot read, and checks like the admin
