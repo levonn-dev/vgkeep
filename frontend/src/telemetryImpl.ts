@@ -1,4 +1,4 @@
-import { ValueType } from '@opentelemetry/api'
+import { ValueType, context, propagation, trace } from '@opentelemetry/api'
 import type { Counter, Histogram } from '@opentelemetry/api'
 import { W3CTraceContextPropagator } from '@opentelemetry/core'
 import { OTLPMetricExporter } from '@opentelemetry/exporter-metrics-otlp-http'
@@ -8,8 +8,8 @@ import { FetchInstrumentation } from '@opentelemetry/instrumentation-fetch'
 import { resourceFromAttributes } from '@opentelemetry/resources'
 import { MeterProvider, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics'
 import type { MetricReader } from '@opentelemetry/sdk-metrics'
-import { BatchSpanProcessor, WebTracerProvider } from '@opentelemetry/sdk-trace-web'
-import type { SpanProcessor } from '@opentelemetry/sdk-trace-web'
+import { BatchSpanProcessor, StackContextManager, TracerProvider } from '@opentelemetry/sdk-trace'
+import type { SpanProcessor } from '@opentelemetry/sdk-trace'
 import { ATTR_SERVICE_NAME, ATTR_SERVICE_VERSION } from '@opentelemetry/semantic-conventions'
 import { onCLS, onINP, onLCP } from 'web-vitals'
 import { handleWebVital, recordApiNetworkFailure, recordUncaughtError } from './telemetry'
@@ -45,11 +45,14 @@ export function start(processor?: SpanProcessor, metricReader?: MetricReader, bu
     ...(buildVersion ? { [ATTR_SERVICE_VERSION]: buildVersion } : {}),
   })
 
-  const provider = new WebTracerProvider({
-    resource,
-    spanProcessors: [processor ?? new BatchSpanProcessor(new OTLPTraceExporter({ url: OTLP_PATH }))],
-  })
-  provider.register({ propagator: new W3CTraceContextPropagator() })
+  context.setGlobalContextManager(new StackContextManager().enable())
+  propagation.setGlobalPropagator(new W3CTraceContextPropagator())
+  trace.setGlobalTracerProvider(
+    new TracerProvider({
+      resource,
+      spanProcessors: [processor ?? new BatchSpanProcessor({ exporter: new OTLPTraceExporter({ url: OTLP_PATH }) })],
+    }),
+  )
   registerInstrumentations({
     instrumentations: [
       new FetchInstrumentation({
@@ -100,7 +103,7 @@ export function start(processor?: SpanProcessor, metricReader?: MetricReader, bu
       valueType: ValueType.INT,
     }),
     // Explicit bucket boundaries via instrument "advice" (sdk-metrics
-    // 2.9's DefaultAggregation reads it, no View needed). Straddle each
+    // DefaultAggregation reads it, no View needed). Straddle each
     // metric's official thresholds; default buckets are useless for CLS's 0-1 range.
     lcp: meter.createHistogram('vg.frontend.web_vitals.lcp', {
       description: 'Largest Contentful Paint, final value per page load',

@@ -1,7 +1,7 @@
 import { context, propagation, trace } from '@opentelemetry/api'
 import { AggregationTemporality, InMemoryMetricExporter, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics'
 import type { DataPoint, Histogram } from '@opentelemetry/sdk-metrics'
-import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-web'
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace'
 import { ATTR_SERVICE_NAME, ATTR_SERVICE_VERSION, ATTR_URL_FULL } from '@opentelemetry/semantic-conventions'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -43,7 +43,7 @@ describe('initTelemetry', () => {
     fetchStub = vi.fn().mockResolvedValue(okResponse())
     vi.stubGlobal('fetch', fetchStub)
     const { initTelemetry } = await import('./telemetry')
-    await initTelemetry(new SimpleSpanProcessor(exporter))
+    await initTelemetry(new SimpleSpanProcessor({ exporter }))
   })
 
   afterEach(() => {
@@ -73,7 +73,7 @@ describe('initTelemetry', () => {
 
   it('is idempotent: a second init never double-instruments', async () => {
     const { initTelemetry } = await import('./telemetry')
-    await initTelemetry(new SimpleSpanProcessor(exporter))
+    await initTelemetry(new SimpleSpanProcessor({ exporter }))
     await fetch('/api/tags')
     await vi.waitFor(() => expect(exporter.getFinishedSpans().length).toBe(1))
   })
@@ -102,7 +102,7 @@ describe('locale and prose metric counters', () => {
       exporter: metricExporter,
       exportIntervalMillis: NEVER_TICK_MILLIS,
     })
-    await telemetry.initTelemetry(new SimpleSpanProcessor(new InMemorySpanExporter()), metricReader)
+    await telemetry.initTelemetry(new SimpleSpanProcessor({ exporter: new InMemorySpanExporter() }), metricReader)
     const points = await findDataPoints(metricReader, metricExporter, 'vg.frontend.locale.boot')
     expect(points).toHaveLength(1)
     expect(points[0].attributes).toEqual({ locale: 'ja', source: 'stored', browser_language: 'ja' })
@@ -126,7 +126,7 @@ describe('locale and prose metric counters', () => {
         exportIntervalMillis: NEVER_TICK_MILLIS,
       })
       telemetry = await import('./telemetry')
-      await telemetry.initTelemetry(new SimpleSpanProcessor(new InMemorySpanExporter()), metricReader)
+      await telemetry.initTelemetry(new SimpleSpanProcessor({ exporter: new InMemorySpanExporter() }), metricReader)
     })
 
     afterEach(() => {
@@ -210,7 +210,7 @@ describe('uncaught-error and network-failure counters', () => {
         exportIntervalMillis: NEVER_TICK_MILLIS,
       })
       telemetry = await import('./telemetry')
-      await telemetry.initTelemetry(new SimpleSpanProcessor(new InMemorySpanExporter()), metricReader)
+      await telemetry.initTelemetry(new SimpleSpanProcessor({ exporter: new InMemorySpanExporter() }), metricReader)
     })
 
     afterEach(() => {
@@ -306,7 +306,7 @@ describe('uncaught-error and network-failure counters', () => {
         exportIntervalMillis: NEVER_TICK_MILLIS,
       })
       const telemetry = await import('./telemetry')
-      await telemetry.initTelemetry(new SimpleSpanProcessor(spanExporter), metricReader)
+      await telemetry.initTelemetry(new SimpleSpanProcessor({ exporter: spanExporter }), metricReader)
       return { telemetry, spanExporter, metricExporter, metricReader }
     }
 
@@ -362,7 +362,7 @@ describe('web vitals histograms', () => {
     vi.resetModules()
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(okResponse()))
     const { initTelemetry, handleWebVital } = await import('./telemetry')
-    await expect(initTelemetry(new SimpleSpanProcessor(new InMemorySpanExporter()))).resolves.toBeUndefined()
+    await expect(initTelemetry(new SimpleSpanProcessor({ exporter: new InMemorySpanExporter() }))).resolves.toBeUndefined()
     // onLCP/onINP/onCLS never fire under jsdom, but the seam they'd
     // delegate to is live either way.
     expect(() => handleWebVital('LCP', 1200, 'good')).not.toThrow()
@@ -385,7 +385,7 @@ describe('web vitals histograms', () => {
         exportIntervalMillis: NEVER_TICK_MILLIS,
       })
       telemetry = await import('./telemetry')
-      await telemetry.initTelemetry(new SimpleSpanProcessor(new InMemorySpanExporter()), metricReader)
+      await telemetry.initTelemetry(new SimpleSpanProcessor({ exporter: new InMemorySpanExporter() }), metricReader)
     })
 
     afterEach(() => {
@@ -473,7 +473,7 @@ describe('web vitals histograms', () => {
         exportIntervalMillis: NEVER_TICK_MILLIS,
       })
       const telemetry = await import('./telemetry')
-      await telemetry.initTelemetry(new SimpleSpanProcessor(new InMemorySpanExporter()), metricReader)
+      await telemetry.initTelemetry(new SimpleSpanProcessor({ exporter: new InMemorySpanExporter() }), metricReader)
       telemetry.handleWebVital('CLS', 0.02, 'good')
       const points = await findDataPoints<Histogram>(metricReader, metricExporter, 'vg.frontend.web_vitals.cls')
       expect(points[0].attributes).toEqual({ rating: 'good', version: '1.2.3' })

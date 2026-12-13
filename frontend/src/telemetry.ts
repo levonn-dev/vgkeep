@@ -1,6 +1,6 @@
 import type { Counter, Histogram } from '@opentelemetry/api'
 import type { MetricReader } from '@opentelemetry/sdk-metrics'
-import type { SpanProcessor } from '@opentelemetry/sdk-trace-web'
+import type { SpanProcessor } from '@opentelemetry/sdk-trace'
 
 // Light half of the telemetry split: record* API with only type-level
 // OTel imports, so the SDK never rides the entry chunk. SDK lives in
