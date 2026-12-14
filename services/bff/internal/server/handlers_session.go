@@ -101,18 +101,22 @@ func (h *Handlers) Callback(w http.ResponseWriter, r *http.Request, params api.C
 	h.completeNavLogin(w, r, pair, "login", "/")
 }
 
-// completeNavLogin seals the pair into the session cookie and redirects to
-// target; flow labels the outcome counter, success only on the cookie-set redirect.
+// completeNavLogin seals the refresh token into the session cookie, caches the access token
+// under it, and redirects to target; flow labels the outcome counter, success only on the cookie-set redirect.
 func (h *Handlers) completeNavLogin(w http.ResponseWriter, r *http.Request, pair authclient.TokenPair, flow, target string) {
-	sealed, err := h.codec.Seal(session.Session{
-		AccessToken: pair.AccessToken, RefreshToken: pair.RefreshToken,
-	})
+	sess := session.Session{AccessToken: pair.AccessToken, RefreshToken: pair.RefreshToken}
+	claims, err := session.ParseClaims(sess.AccessToken)
+	var sealed, sealedAccess string
+	if err == nil {
+		sealed, sealedAccess, err = h.sealPair(sess)
+	}
 	if err != nil {
-		h.logger.ErrorContext(r.Context(), "cookie seal failed", "err", err)
+		h.logger.ErrorContext(r.Context(), "session seal failed", "err", err)
 		h.loginEvent(r.Context(), flow, "failed")
 		http.Redirect(w, r, "/login?error=login_failed", http.StatusFound)
 		return
 	}
+	h.storeAccess(r.Context(), sess.RefreshToken, sealedAccess, claims.Exp)
 	http.SetCookie(w, h.codec.Cookie(sealed, int(pair.RefreshExpiresIn)))
 	h.loginEvent(r.Context(), flow, "success")
 	http.Redirect(w, r, target, http.StatusFound)
@@ -146,14 +150,18 @@ func (h *Handlers) redirectLoginError(w http.ResponseWriter, r *http.Request, er
 // session state. Denylist/revocation are best-effort; short TTL plus family revocation bound exposure.
 func (h *Handlers) Logout(w http.ResponseWriter, r *http.Request) {
 	if ck, err := r.Cookie(session.CookieName); err == nil {
-		if sess, err := h.codec.Open(ck.Value); err == nil {
-			if claims, err := session.ParseClaims(sess.AccessToken); err == nil {
+		if refreshToken, err := h.codec.OpenRefresh(ck.Value); err == nil {
+			key := session.RefreshKey(refreshToken)
+			if _, claims, ok := h.cachedAccess(r.Context(), key); ok {
 				ttl := max(time.Until(claims.Exp)+time.Minute, time.Minute)
 				if derr := h.cache.DenylistAdd(r.Context(), []string{claims.JTI}, ttl); derr != nil {
 					h.failOpenEvent(r.Context(), "denylist_add", derr)
 				}
 			}
-			if rerr := h.auth.Revoke(r.Context(), sess.RefreshToken); rerr != nil {
+			if derr := h.cache.DeleteAccessToken(r.Context(), key); derr != nil {
+				h.failOpenEvent(r.Context(), "access_delete", derr)
+			}
+			if rerr := h.auth.Revoke(r.Context(), refreshToken); rerr != nil {
 				h.logger.ErrorContext(r.Context(), "refresh chain revocation failed", "err", rerr)
 			}
 		}

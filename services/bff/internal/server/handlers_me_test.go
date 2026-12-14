@@ -493,7 +493,8 @@ func TestLinkLoginNavigations(t *testing.T) {
 	t.Run("dev_links_and_sets_a_fresh_cookie", func(t *testing.T) {
 		linkedAccess := mintAccess(t, "u1", "jlinked", time.Now().Add(5*time.Minute))
 		linked := "dev"
-		h := newTestHandlers(t, newStubCache(), &stubAuth{
+		fc := newStubCache()
+		h := newTestHandlers(t, fc, &stubAuth{
 			devLink: func(_ context.Context, user, _ string) (authclient.TokenPair, error) {
 				if user != "bob" {
 					t.Errorf("user = %q", user)
@@ -514,8 +515,11 @@ func TestLinkLoginNavigations(t *testing.T) {
 		if len(cs) != 1 || cs[0].Name != session.CookieName {
 			t.Fatalf("cookies = %+v", cs)
 		}
-		if opened, err := h.codec.Open(cs[0].Value); err != nil || opened.AccessToken != linkedAccess || opened.RefreshToken != "r2" {
-			t.Fatalf("cookie should seal the freshly-linked pair: %+v err=%v", opened, err)
+		if opened, err := h.codec.OpenRefresh(cs[0].Value); err != nil || opened != "r2" {
+			t.Fatalf("cookie should seal the freshly-linked refresh token: %q err=%v", opened, err)
+		}
+		if fc.cachedAccess(h, "r2") != linkedAccess {
+			t.Fatal("the freshly-linked access token should be cached under its refresh token")
 		}
 	})
 

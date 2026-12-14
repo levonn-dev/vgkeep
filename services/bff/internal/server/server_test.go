@@ -471,11 +471,7 @@ func TestUnitRefreshMetric_Outcomes(t *testing.T) {
 		h := newTestHandlers(t, fc, &stubAuth{}) // Refresh would panic: must adopt
 		p := probeMetrics(h)
 		key := session.RefreshKey("refresh-1")
-		sealed, err := h.codec.Seal(session.Session{AccessToken: newAccess, RefreshToken: "refresh-2"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		fc.results[key] = mustResultJSON(t, sealed, 1000)
+		fc.results[key] = publishedResult(t, h, newAccess, "refresh-2", 1000)
 		access := mintAccess(t, "u1", "j1", time.Now().Add(10*time.Second))
 		r := httptest.NewRequest(http.MethodGet, "/api/me", nil)
 		r.AddCookie(sealedCookie(t, h, access, "refresh-1"))
@@ -491,11 +487,7 @@ func TestUnitRefreshMetric_Outcomes(t *testing.T) {
 		p := probeMetrics(h)
 		key := session.RefreshKey("refresh-1")
 		fc.locks[key] = "someone-else"
-		sealed, err := h.codec.Seal(session.Session{AccessToken: newAccess, RefreshToken: "refresh-2"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		fc.results[key] = mustResultJSON(t, sealed, 1000)
+		fc.results[key] = publishedResult(t, h, newAccess, "refresh-2", 1000)
 		expired := mintAccess(t, "u1", "j1", time.Now().Add(-time.Second))
 		r := httptest.NewRequest(http.MethodGet, "/api/me", nil)
 		r.AddCookie(sealedCookie(t, h, expired, "refresh-1"))
@@ -564,18 +556,27 @@ func TestUnitRefreshMetric_Outcomes(t *testing.T) {
 	})
 
 	t.Run("adopt_timeout_on_unreadable_result", func(t *testing.T) {
-		// Three flavors of an unusable published result: not JSON, an
-		// unsealable cookie, and a sealed session whose access token doesn't parse.
+		// Four flavors of an unusable published result: not JSON, an unsealable
+		// cookie, an unsealable access token, and an access token that doesn't parse.
 		key := session.RefreshKey("refresh-1")
 		for name, seed := range map[string]func(t *testing.T, h *Handlers) string{
-			"not_json":   func(*testing.T, *Handlers) string { return "not json" },
-			"unsealable": func(t *testing.T, h *Handlers) string { return mustResultJSON(t, "garbage-cookie", 1000) },
-			"unparseable_jwt": func(t *testing.T, h *Handlers) string {
-				sealed, err := h.codec.Seal(session.Session{AccessToken: "junk", RefreshToken: "refresh-2"})
+			"not_json": func(*testing.T, *Handlers) string { return "not json" },
+			"unsealable_cookie": func(t *testing.T, h *Handlers) string {
+				access, err := h.codec.SealAccess(newAccess)
 				if err != nil {
 					t.Fatal(err)
 				}
-				return mustResultJSON(t, sealed, 1000)
+				return mustResultJSON(t, "garbage-cookie", access, 1000)
+			},
+			"unsealable_access": func(t *testing.T, h *Handlers) string {
+				cookie, err := h.codec.SealRefresh("refresh-2")
+				if err != nil {
+					t.Fatal(err)
+				}
+				return mustResultJSON(t, cookie, "garbage-access", 1000)
+			},
+			"unparseable_jwt": func(t *testing.T, h *Handlers) string {
+				return publishedResult(t, h, "junk", "refresh-2", 1000)
 			},
 		} {
 			t.Run(name, func(t *testing.T) {
@@ -667,7 +668,7 @@ func TestUnitCacheLookupMetric_MeAndRecs(t *testing.T) {
 
 	t.Run("me_read_error_counts_miss", func(t *testing.T) {
 		fc := newStubCache()
-		fc.err = errors.New("valkey down")
+		fc.bodyErr = errors.New("valkey down")
 		h, sub := newMeHandlers(t, fc)
 		p := probeMetrics(h)
 		access := mintAccess(t, sub, "j1", time.Now().Add(5*time.Minute))
@@ -709,7 +710,7 @@ func TestUnitCacheLookupMetric_MeAndRecs(t *testing.T) {
 
 	t.Run("recs_read_error_counts_miss", func(t *testing.T) {
 		fc := newStubCache()
-		fc.err = errors.New("valkey down")
+		fc.bodyErr = errors.New("valkey down")
 		h, env := newRecsHandlers(t, fc)
 		p := probeMetrics(h)
 		if rec := doAuthed(t, h, env, http.MethodGet, "/api/recommendations"); rec.Code != http.StatusOK {

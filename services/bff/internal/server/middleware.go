@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -71,8 +72,9 @@ var unauthenticated = map[string]bool{
 	"/api/auth/providers": true,
 }
 
-// Authenticate guards /api/*: opens the cookie, checks the denylist
-// (fail-open), refreshes near expiry, and hands the session to the handler via context.
+// Authenticate guards /api/*: opens the cookie, loads the session's access token from the
+// cache, checks the denylist (fail-open), refreshes when the token is missing or near
+// expiry, and hands the session to the handler via context.
 func (h *Handlers) Authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Clean first so a non-normalized request (/./api/me, //api/me) can't
@@ -87,21 +89,22 @@ func (h *Handlers) Authenticate(next http.Handler) http.Handler {
 			h.unauthorized(w, r)
 			return
 		}
-		sess, err := h.codec.Open(ck.Value)
+		refreshToken, err := h.codec.OpenRefresh(ck.Value)
 		if err != nil {
 			h.clearAndUnauthorized(w, r)
 			return
 		}
-		claims, err := session.ParseClaims(sess.AccessToken)
-		if err != nil {
-			h.clearAndUnauthorized(w, r)
-			return
+		sess := session.Session{RefreshToken: refreshToken}
+		var claims session.Claims
+		if access, c, ok := h.cachedAccess(r.Context(), session.RefreshKey(refreshToken)); ok {
+			sess.AccessToken, claims = access, c
+			if h.denylisted(r, claims.JTI) {
+				h.clearAndUnauthorized(w, r)
+				return
+			}
 		}
-		if h.denylisted(r, claims.JTI) {
-			h.clearAndUnauthorized(w, r)
-			return
-		}
-		if h.now().After(claims.Exp.Add(-h.refreshWindow)) {
+		// No cached token leaves claims zero, which every branch below reads as expired.
+		if sess.AccessToken == "" || h.now().After(claims.Exp.Add(-h.refreshWindow)) {
 			sess, claims, err = h.refreshSession(w, r, sess, claims)
 			if err != nil {
 				return // the response is already written
@@ -109,6 +112,37 @@ func (h *Handlers) Authenticate(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(session.NewContext(r.Context(), sess, claims)))
 	})
+}
+
+// cachedAccess returns the session's access token and claims from the cache. Absent,
+// unreadable, and unreachable all report ok=false: the caller rotates through auth instead.
+func (h *Handlers) cachedAccess(ctx context.Context, key string) (string, session.Claims, bool) {
+	sealed, err := h.cache.GetAccessToken(ctx, key)
+	if err != nil {
+		h.failOpenEvent(ctx, "access_get", err)
+		return "", session.Claims{}, false
+	}
+	access, err := h.codec.OpenAccess(sealed)
+	if err != nil {
+		return "", session.Claims{}, false
+	}
+	claims, err := session.ParseClaims(access)
+	if err != nil {
+		return "", session.Claims{}, false
+	}
+	return access, claims, true
+}
+
+// storeAccess caches a sealed access token under its refresh key until the token expires;
+// a failure only costs the next request a rotation.
+func (h *Handlers) storeAccess(ctx context.Context, refreshToken, sealedAccess string, exp time.Time) {
+	ttl := exp.Sub(h.now())
+	if ttl <= 0 {
+		return
+	}
+	if err := h.cache.PutAccessToken(ctx, session.RefreshKey(refreshToken), sealedAccess, ttl); err != nil {
+		h.failOpenEvent(ctx, "access_put", err)
+	}
 }
 
 // denylisted is fail-open: an unreachable Valkey lets the request proceed
@@ -122,10 +156,11 @@ func (h *Handlers) denylisted(r *http.Request, jti string) bool {
 	return hit
 }
 
-// refreshResult is what a rotation publishes: the sealed cookie plus its
-// Max-Age. The cookie is AES-GCM ciphertext, nothing secret in Valkey in the clear.
+// refreshResult is what a rotation publishes: the sealed cookie, the sealed access token,
+// and the cookie's Max-Age. Both seals are AES-GCM ciphertext, nothing secret in Valkey in the clear.
 type refreshResult struct {
 	Cookie string `json:"c"`
+	Access string `json:"a"`
 	MaxAge int    `json:"m"`
 }
 
@@ -178,14 +213,15 @@ func (h *Handlers) refreshSession(w http.ResponseWriter, r *http.Request, sess s
 			h.clearAndUnauthorized(w, r)
 			return session.Session{}, session.Claims{}, cerr
 		}
-		sealed, serr := h.codec.Seal(newSess)
+		sealed, sealedAccess, serr := h.sealPair(newSess)
 		if serr != nil {
-			h.logger.ErrorContext(ctx, "cookie seal failed", "err", serr)
+			h.logger.ErrorContext(ctx, "session seal failed", "err", serr)
 			h.refreshEvent(ctx, "failed")
 			writeProblem(w, r, http.StatusInternalServerError, "internal", "session seal failed")
 			return session.Session{}, session.Claims{}, serr
 		}
-		if body, merr := json.Marshal(refreshResult{Cookie: sealed, MaxAge: int(pair.RefreshExpiresIn)}); merr == nil {
+		h.storeAccess(ctx, newSess.RefreshToken, sealedAccess, newClaims.Exp)
+		if body, merr := json.Marshal(refreshResult{Cookie: sealed, Access: sealedAccess, MaxAge: int(pair.RefreshExpiresIn)}); merr == nil {
 			if perr := h.cache.PutRefreshResult(ctx, key, string(body), resultTTL); perr != nil {
 				h.failOpenEvent(ctx, "refresh_publish", perr)
 			}
@@ -233,6 +269,17 @@ func (h *Handlers) refreshSession(w http.ResponseWriter, r *http.Request, sess s
 	}
 }
 
+// sealPair seals a session's two tokens: the cookie value and the cache value.
+func (h *Handlers) sealPair(sess session.Session) (cookie, access string, err error) {
+	if cookie, err = h.codec.SealRefresh(sess.RefreshToken); err != nil {
+		return "", "", err
+	}
+	if access, err = h.codec.SealAccess(sess.AccessToken); err != nil {
+		return "", "", err
+	}
+	return cookie, access, nil
+}
+
 // decodeResult turns a published rotation result into its session, or
 // ok=false when malformed or unsealable (any failure means "no usable result").
 func (h *Handlers) decodeResult(raw string) (session.Session, session.Claims, refreshResult, bool) {
@@ -240,15 +287,19 @@ func (h *Handlers) decodeResult(raw string) (session.Session, session.Claims, re
 	if json.Unmarshal([]byte(raw), &res) != nil {
 		return session.Session{}, session.Claims{}, res, false
 	}
-	newSess, err := h.codec.Open(res.Cookie)
+	refreshToken, err := h.codec.OpenRefresh(res.Cookie)
 	if err != nil {
 		return session.Session{}, session.Claims{}, res, false
 	}
-	newClaims, err := session.ParseClaims(newSess.AccessToken)
+	access, err := h.codec.OpenAccess(res.Access)
 	if err != nil {
 		return session.Session{}, session.Claims{}, res, false
 	}
-	return newSess, newClaims, res, true
+	newClaims, err := session.ParseClaims(access)
+	if err != nil {
+		return session.Session{}, session.Claims{}, res, false
+	}
+	return session.Session{AccessToken: access, RefreshToken: refreshToken}, newClaims, res, true
 }
 
 // adoptRefreshResult rides a concurrent rotation: a still-valid token

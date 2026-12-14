@@ -5,7 +5,6 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,12 +14,15 @@ import (
 // compromised sibling subdomain can't set or overwrite it; localhost accepts it too, for dev.
 const CookieName = "__Host-vg_session"
 
-// sessionAAD domain-separates cookie seals via GCM's AAD, so a blob sealed
-// for a different purpose can't replay here; changing this label invalidates every live cookie.
-const sessionAAD = "vg_session/v1"
+// sessionAAD and accessAAD domain-separate the two seals via GCM's AAD, so a blob sealed
+// for one purpose can't replay as the other; changing a label invalidates every live value under it.
+const (
+	sessionAAD = "vg_session/v2"
+	accessAAD  = "vg_access/v1"
+)
 
-// Codec seals Sessions into cookie values with AES-256-GCM. The sealed
-// form is base64url(nonce || ciphertext).
+// Codec seals tokens with AES-256-GCM: the refresh token into the cookie value, the access
+// token into its cache entry. The sealed form is base64url(nonce || ciphertext).
 type Codec struct {
 	aead   cipher.AEAD
 	secure bool
@@ -46,43 +48,56 @@ func NewCodec(keyB64 string, secure bool) (*Codec, error) {
 	return &Codec{aead: aead, secure: secure}, nil
 }
 
-// Seal encrypts a session into a cookie value.
-func (c *Codec) Seal(s Session) (string, error) {
-	plain, err := json.Marshal(s) //nolint:gosec // G117: marshaling the token pair is intentional; the output is AES-GCM sealed before use
-	if err != nil {
-		return "", fmt.Errorf("session: marshal: %w", err)
+// SealRefresh encrypts a refresh token into a cookie value.
+func (c *Codec) SealRefresh(refreshToken string) (string, error) {
+	return c.seal(refreshToken, sessionAAD)
+}
+
+// OpenRefresh decrypts a cookie value. Any error means "no session": expired
+// keys, tampering, and garbage all look the same to the caller.
+func (c *Codec) OpenRefresh(value string) (string, error) {
+	return c.open(value, sessionAAD)
+}
+
+// SealAccess encrypts an access token for its cache entry.
+func (c *Codec) SealAccess(accessToken string) (string, error) {
+	return c.seal(accessToken, accessAAD)
+}
+
+// OpenAccess decrypts a cached access token; any error means "no usable token".
+func (c *Codec) OpenAccess(value string) (string, error) {
+	return c.open(value, accessAAD)
+}
+
+func (c *Codec) seal(token, aad string) (string, error) {
+	if token == "" {
+		return "", errors.New("session: empty token")
 	}
 	nonce := make([]byte, c.aead.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
 		return "", fmt.Errorf("session: nonce: %w", err)
 	}
-	sealed := c.aead.Seal(nonce, nonce, plain, []byte(sessionAAD))
+	sealed := c.aead.Seal(nonce, nonce, []byte(token), []byte(aad))
 	return base64.RawURLEncoding.EncodeToString(sealed), nil
 }
 
-// Open decrypts a cookie value. Any error means "no session": expired
-// keys, tampering, and garbage all look the same to the caller.
-func (c *Codec) Open(value string) (Session, error) {
+func (c *Codec) open(value, aad string) (string, error) {
 	raw, err := base64.RawURLEncoding.Strict().DecodeString(value)
 	if err != nil {
-		return Session{}, fmt.Errorf("session: decode: %w", err)
+		return "", fmt.Errorf("session: decode: %w", err)
 	}
 	if len(raw) < c.aead.NonceSize() {
-		return Session{}, errors.New("session: sealed value too short")
+		return "", errors.New("session: sealed value too short")
 	}
 	nonce, ct := raw[:c.aead.NonceSize()], raw[c.aead.NonceSize():]
-	plain, err := c.aead.Open(nil, nonce, ct, []byte(sessionAAD))
+	plain, err := c.aead.Open(nil, nonce, ct, []byte(aad))
 	if err != nil {
-		return Session{}, fmt.Errorf("session: open: %w", err)
+		return "", fmt.Errorf("session: open: %w", err)
 	}
-	var s Session
-	if err := json.Unmarshal(plain, &s); err != nil {
-		return Session{}, fmt.Errorf("session: unmarshal: %w", err)
+	if len(plain) == 0 {
+		return "", errors.New("session: sealed payload missing token")
 	}
-	if s.AccessToken == "" || s.RefreshToken == "" {
-		return Session{}, errors.New("session: sealed payload missing tokens")
-	}
-	return s, nil
+	return string(plain), nil
 }
 
 // Cookie wraps a sealed value in the session cookie. maxAge is seconds

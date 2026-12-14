@@ -1,7 +1,8 @@
-// Package cache is the bff's Valkey surface: the jti denylist, the
-// refresh singleflight (lock + published result), and the /api/me
-// composition cache. Methods return errors verbatim; fail-open is a
-// caller decision. No per-operation timeouts; contexts carry their own.
+// Package cache is the bff's Valkey surface: the jti denylist, each
+// session's sealed access token, the refresh singleflight (lock +
+// published result), and the /api/me composition cache. Methods return
+// errors verbatim; fail-open is a caller decision. No per-operation
+// timeouts; contexts carry their own.
 package cache
 
 import (
@@ -89,6 +90,35 @@ func (c *Cache) GetRefreshResult(ctx context.Context, key string) (string, error
 		return "", fmt.Errorf("cache: get result: %w", err)
 	}
 	return v, nil
+}
+
+// PutAccessToken stores a session's sealed access token under its refresh key until the
+// token expires; the value is AES-GCM ciphertext, never plaintext in Valkey.
+func (c *Cache) PutAccessToken(ctx context.Context, key, sealed string, ttl time.Duration) error {
+	if err := c.rdb.Set(ctx, "session:access:"+key, sealed, ttl).Err(); err != nil {
+		return fmt.Errorf("cache: put access token: %w", err)
+	}
+	return nil
+}
+
+// GetAccessToken returns the session's sealed access token, or "" when none.
+func (c *Cache) GetAccessToken(ctx context.Context, key string) (string, error) {
+	v, err := c.rdb.Get(ctx, "session:access:"+key).Result()
+	if errors.Is(err, redis.Nil) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("cache: get access token: %w", err)
+	}
+	return v, nil
+}
+
+// DeleteAccessToken drops the session's access token (sign-out).
+func (c *Cache) DeleteAccessToken(ctx context.Context, key string) error {
+	if err := c.rdb.Del(ctx, "session:access:"+key).Err(); err != nil {
+		return fmt.Errorf("cache: delete access token: %w", err)
+	}
+	return nil
 }
 
 // meKeyVersion tags the /api/me cache key with the projection shape;

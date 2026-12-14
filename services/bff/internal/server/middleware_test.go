@@ -36,15 +36,18 @@ type stubCache struct {
 	deny     map[string]bool
 	locks    map[string]string
 	results  map[string]string
+	access   map[string]string
 	me       map[string][]byte
 	recs     map[string][]byte
 	denyAdds [][]string
 	err      error // returned by every method when set
+	denyErr  error // returned by DenylistHas alone when set
+	bodyErr  error // returned by the /api/me and recommendations body methods alone when set
 }
 
 func newStubCache() *stubCache {
 	return &stubCache{deny: map[string]bool{}, locks: map[string]string{},
-		results: map[string]string{}, me: map[string][]byte{}, recs: map[string][]byte{}}
+		results: map[string]string{}, access: map[string]string{}, me: map[string][]byte{}, recs: map[string][]byte{}}
 }
 
 func (f *stubCache) DenylistAdd(_ context.Context, jtis []string, _ time.Duration) error {
@@ -66,7 +69,47 @@ func (f *stubCache) DenylistHas(_ context.Context, jti string) (bool, error) {
 	if f.err != nil {
 		return false, f.err
 	}
+	if f.denyErr != nil {
+		return false, f.denyErr
+	}
 	return f.deny[jti], nil
+}
+
+func (f *stubCache) PutAccessToken(_ context.Context, key, sealed string, _ time.Duration) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return f.err
+	}
+	f.access[key] = sealed
+	return nil
+}
+
+func (f *stubCache) GetAccessToken(_ context.Context, key string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return "", f.err
+	}
+	return f.access[key], nil
+}
+
+func (f *stubCache) DeleteAccessToken(_ context.Context, key string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return f.err
+	}
+	delete(f.access, key)
+	return nil
+}
+
+// cachedAccess opens the access token cached for refresh ("" when none or unreadable).
+func (f *stubCache) cachedAccess(h *Handlers, refresh string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	tok, _ := h.codec.OpenAccess(f.access[session.RefreshKey(refresh)])
+	return tok
 }
 
 func (f *stubCache) AcquireRefreshLock(_ context.Context, key, holder string, _ time.Duration) (bool, error) {
@@ -116,6 +159,9 @@ func (f *stubCache) GetMe(_ context.Context, sub string) ([]byte, error) {
 	if f.err != nil {
 		return nil, f.err
 	}
+	if f.bodyErr != nil {
+		return nil, f.bodyErr
+	}
 	return f.me[sub], nil
 }
 
@@ -124,6 +170,9 @@ func (f *stubCache) PutMe(_ context.Context, sub string, body []byte, _ time.Dur
 	defer f.mu.Unlock()
 	if f.err != nil {
 		return f.err
+	}
+	if f.bodyErr != nil {
+		return f.bodyErr
 	}
 	f.me[sub] = body
 	return nil
@@ -135,6 +184,9 @@ func (f *stubCache) GetRecs(_ context.Context, sub string) ([]byte, error) {
 	if f.err != nil {
 		return nil, f.err
 	}
+	if f.bodyErr != nil {
+		return nil, f.bodyErr
+	}
 	return f.recs[sub], nil
 }
 
@@ -143,6 +195,9 @@ func (f *stubCache) PutRecs(_ context.Context, sub string, body []byte, _ time.D
 	defer f.mu.Unlock()
 	if f.err != nil {
 		return f.err
+	}
+	if f.bodyErr != nil {
+		return f.bodyErr
 	}
 	f.recs[sub] = body
 	return nil
@@ -154,6 +209,9 @@ func (f *stubCache) InvalidateRecs(_ context.Context, sub string) error {
 	if f.err != nil {
 		return f.err
 	}
+	if f.bodyErr != nil {
+		return f.bodyErr
+	}
 	delete(f.recs, sub)
 	return nil
 }
@@ -163,6 +221,9 @@ func (f *stubCache) InvalidateMe(_ context.Context, sub string) error {
 	defer f.mu.Unlock()
 	if f.err != nil {
 		return f.err
+	}
+	if f.bodyErr != nil {
+		return f.bodyErr
 	}
 	delete(f.me, sub)
 	return nil
@@ -201,9 +262,29 @@ func newTestHandlers(t *testing.T, c SessionCache, a AuthAPI) *Handlers {
 	return h
 }
 
+// sealedCookie builds a signed-in browser: the cookie sealing refresh, plus access cached
+// under it. A stubCache is written directly so a session can exist while the stub is failing.
 func sealedCookie(t *testing.T, h *Handlers, access, refresh string) *http.Cookie {
 	t.Helper()
-	sealed, err := h.codec.Seal(session.Session{AccessToken: access, RefreshToken: refresh})
+	sealedAccess, err := h.codec.SealAccess(access)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := session.RefreshKey(refresh)
+	if fc, ok := h.cache.(*stubCache); ok {
+		fc.mu.Lock()
+		fc.access[key] = sealedAccess
+		fc.mu.Unlock()
+	} else if err := h.cache.PutAccessToken(context.Background(), key, sealedAccess, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	return refreshCookie(t, h, refresh)
+}
+
+// refreshCookie seals refresh alone: a browser whose access token is not cached.
+func refreshCookie(t *testing.T, h *Handlers, refresh string) *http.Cookie {
+	t.Helper()
+	sealed, err := h.codec.SealRefresh(refresh)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,13 +342,27 @@ func findCookie(cs []*http.Cookie, name string) *http.Cookie {
 	return nil
 }
 
-func mustResultJSON(t *testing.T, sealed string, maxAge int) string {
+func mustResultJSON(t *testing.T, sealedCookie, sealedAccess string, maxAge int) string {
 	t.Helper()
-	b, err := json.Marshal(refreshResult{Cookie: sealed, MaxAge: maxAge})
+	b, err := json.Marshal(refreshResult{Cookie: sealedCookie, Access: sealedAccess, MaxAge: maxAge})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// publishedResult is the rotation result a holder publishes for (access, refresh).
+func publishedResult(t *testing.T, h *Handlers, access, refresh string, maxAge int) string {
+	t.Helper()
+	sealedCookie, err := h.codec.SealRefresh(refresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealedAccess, err := h.codec.SealAccess(access)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mustResultJSON(t, sealedCookie, sealedAccess, maxAge)
 }
 
 // stubAuthService models auth's refresh rotation and reuse detection over
@@ -515,6 +610,7 @@ func (f *stubOtlpCollector) metricsHitCount() int {
 type stack struct {
 	baseURL    string
 	codec      *session.Codec
+	cache      *cache.Cache
 	auth       *stubAuthService
 	users      *stubUserService
 	enrich     *stubEnrichment
@@ -619,6 +715,7 @@ func newStack(t *testing.T) *stack {
 	return &stack{
 		baseURL:    srv.URL,
 		codec:      codec,
+		cache:      c,
 		auth:       fa,
 		users:      fu,
 		enrich:     fe,
@@ -628,11 +725,18 @@ func newStack(t *testing.T) *stack {
 	}
 }
 
-// cookieFor seals (access, refresh); attached explicitly because a Go http
+// cookieFor seals refresh into the cookie and caches access under it; attached explicitly because a Go http
 // client's jar won't send __Host--prefixed cookies over http, but the bff reads by name regardless.
 func (s *stack) cookieFor(t *testing.T, access, refresh string) *http.Cookie {
 	t.Helper()
-	sealed, err := s.codec.Seal(session.Session{AccessToken: access, RefreshToken: refresh})
+	sealedAccess, err := s.codec.SealAccess(access)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.cache.PutAccessToken(context.Background(), session.RefreshKey(refresh), sealedAccess, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := s.codec.SealRefresh(refresh)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -900,7 +1004,7 @@ func TestDenylistedRejected(t *testing.T) {
 
 func TestDenylistFailsOpen(t *testing.T) {
 	fc := newStubCache()
-	fc.err = errors.New("valkey down")
+	fc.denyErr = errors.New("valkey down")
 	h := newTestHandlers(t, fc, &stubAuth{refresh: func(context.Context, string) (authclient.TokenPair, error) {
 		t.Fatal("refresh must not run for a fresh token")
 		return authclient.TokenPair{}, nil
@@ -941,12 +1045,94 @@ func TestExpiringTokenRefreshes(t *testing.T) {
 	if got == nil || got.MaxAge != 1000 {
 		t.Fatalf("re-sealed cookie = %+v", got)
 	}
-	opened, err := h.codec.Open(got.Value)
-	if err != nil || opened.RefreshToken != "refresh-2" {
-		t.Fatalf("opened = %+v err=%v", opened, err)
+	opened, err := h.codec.OpenRefresh(got.Value)
+	if err != nil || opened != "refresh-2" {
+		t.Fatalf("opened = %q err=%v", opened, err)
+	}
+	if fc.cachedAccess(h, "refresh-2") != newAccess {
+		t.Fatal("the rotated access token should be cached under the new refresh token")
 	}
 	if fc.results[session.RefreshKey("refresh-1")] == "" {
 		t.Fatal("rotation result should be published for concurrent requests")
+	}
+}
+
+// TestMissingAccessTokenRefreshes pins that a cookie with no cached access token (entry
+// expired or cache flushed) rotates through auth and serves the request on the new token.
+func TestMissingAccessTokenRefreshes(t *testing.T) {
+	for name, seed := range map[string]func(fc *stubCache){
+		"absent":     func(*stubCache) {},
+		"unreadable": func(fc *stubCache) { fc.access[session.RefreshKey("refresh-1")] = "garbage" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			fc := newStubCache()
+			seed(fc)
+			newAccess := mintAccess(t, "u1", "j2", time.Now().Add(5*time.Minute))
+			h := newTestHandlers(t, fc, &stubAuth{refresh: func(_ context.Context, rt string) (authclient.TokenPair, error) {
+				if rt != "refresh-1" {
+					t.Errorf("refreshed with %q", rt)
+				}
+				return authclient.TokenPair{AccessToken: newAccess, RefreshToken: "refresh-2",
+					ExpiresIn: 300, RefreshExpiresIn: 1000}, nil
+			}})
+			var saw string
+			r := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+			r.AddCookie(refreshCookie(t, h, "refresh-1"))
+			rec := doAuth(h, r, echoNext(t, &saw))
+			if rec.Code != http.StatusOK || saw != newAccess {
+				t.Fatalf("code=%d sawNew=%v", rec.Code, saw == newAccess)
+			}
+			got := findCookie(rec.Result().Cookies(), session.CookieName)
+			if got == nil {
+				t.Fatal("rotation should re-set the cookie")
+			}
+			if rt, err := h.codec.OpenRefresh(got.Value); err != nil || rt != "refresh-2" {
+				t.Fatalf("cookie = %q err=%v", rt, err)
+			}
+			if fc.cachedAccess(h, "refresh-2") != newAccess {
+				t.Fatal("the rotated access token should be cached under the new refresh token")
+			}
+		})
+	}
+}
+
+// TestCacheOutageRefreshesThroughAuth pins the outage path: with the cache down the access
+// token is unreachable, so the request rotates through auth and is still served.
+func TestCacheOutageRefreshesThroughAuth(t *testing.T) {
+	fc := newStubCache()
+	fc.err = errors.New("valkey down")
+	newAccess := mintAccess(t, "u1", "j2", time.Now().Add(5*time.Minute))
+	h := newTestHandlers(t, fc, &stubAuth{refresh: func(context.Context, string) (authclient.TokenPair, error) {
+		return authclient.TokenPair{AccessToken: newAccess, RefreshToken: "refresh-2",
+			ExpiresIn: 300, RefreshExpiresIn: 1000}, nil
+	}})
+	var saw string
+	r := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	r.AddCookie(sealedCookie(t, h, mintAccess(t, "u1", "j1", time.Now().Add(5*time.Minute)), "refresh-1"))
+	rec := doAuth(h, r, echoNext(t, &saw))
+	if rec.Code != http.StatusOK || saw != newAccess {
+		t.Fatalf("code=%d sawNew=%v", rec.Code, saw == newAccess)
+	}
+	got := findCookie(rec.Result().Cookies(), session.CookieName)
+	if got == nil {
+		t.Fatal("rotation should re-set the cookie")
+	}
+	if rt, err := h.codec.OpenRefresh(got.Value); err != nil || rt != "refresh-2" {
+		t.Fatalf("cookie = %q err=%v", rt, err)
+	}
+}
+
+// TestMissingAccessTokenWithAuthDown pins that no cached token plus an auth outage is a
+// 502 that keeps the cookie: the refresh token was not consumed.
+func TestMissingAccessTokenWithAuthDown(t *testing.T) {
+	h := newTestHandlers(t, newStubCache(), &stubAuth{refresh: func(context.Context, string) (authclient.TokenPair, error) {
+		return authclient.TokenPair{}, errors.New("connection refused")
+	}})
+	r := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	r.AddCookie(refreshCookie(t, h, "refresh-1"))
+	rec := doAuth(h, r, echoNext(t, new(string)))
+	if rec.Code != http.StatusBadGateway || clearedCookie(rec) {
+		t.Fatalf("code=%d cleared=%v (want 502, cookie kept)", rec.Code, clearedCookie(rec))
 	}
 }
 
@@ -1054,11 +1240,7 @@ func TestExpiredWaiterAdoptsPublishedResult(t *testing.T) {
 	// Simulate a concurrent rotation: lock held, result published.
 	fc.locks[key] = "someone-else"
 	newAccess := mintAccess(t, "u1", "j2", time.Now().Add(5*time.Minute))
-	sealed, err := h.codec.Seal(session.Session{AccessToken: newAccess, RefreshToken: "refresh-2"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	fc.results[key] = mustResultJSON(t, sealed, 1000)
+	fc.results[key] = publishedResult(t, h, newAccess, "refresh-2", 1000)
 
 	var saw string
 	r := httptest.NewRequest(http.MethodGet, "/api/me", nil)

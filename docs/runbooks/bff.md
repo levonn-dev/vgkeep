@@ -1,12 +1,15 @@
 # bff service
 
 The bff is the only public vgkeep service: APISIX (port 8090) publishes it and
-nothing else. It owns the browser session end to end (AES-GCM sealed cookie,
-transparent token refresh, jti denylist, CSRF origin checks, security headers),
-serves the built SPA bundle from the binary, and fronts every other service
-through typed clients that relay upstream answers verbatim. It holds no
-database: its only datastore is `bff-valkey`, a TLS-only, non-persistent cache
-whose total loss degrades latency and revocation speed but breaks nothing.
+nothing else. It owns the browser session end to end (AES-GCM sealed
+refresh-token cookie, access tokens sealed into Valkey, transparent token
+refresh, jti denylist, CSRF origin checks, security headers), serves the built
+SPA bundle from the binary, and fronts every other service through typed
+clients that relay upstream answers verbatim. It holds no database: its only
+datastore is `bff-valkey`, a TLS-only, non-persistent cache. Losing it loses
+no data, but it holds each session's access token, so until it returns every
+signed-in request rotates its session through auth, on top of slower pages and
+slower revocation.
 
 Design and internals (components, flows, data model): [services/bff/README.md](../../services/bff/README.md).
 
@@ -72,6 +75,12 @@ port 8080 traffic only from the gateway namespace (`vg-platform`), and
 
 ### Session refresh hot path
 
+The cookie carries only the sealed refresh token. The access token is sealed
+under the same key and cached in Valkey under the refresh token's hash until
+it expires. A request whose access token is absent (expired entry, flushed or
+unreachable cache) takes the same path as one whose token is about to expire:
+it rotates.
+
 Refresh is the one subtle path in the service. Exactly one rotation may happen
 per session: a second rotation of the same refresh token trips the auth
 service's reuse detection and revokes the whole session family. Concurrent
@@ -89,19 +98,21 @@ sequenceDiagram
     V-->>A: empty
     A->>AU: POST refresh (rotate pair)
     AU-->>A: new token pair
-    A->>V: SET refresh:result, sealed cookie (60s TTL)
+    A->>V: SET session:access, sealed access token (until it expires)
+    A->>V: SET refresh:result, sealed cookie and access token (60s TTL)
     A-->>A: Set-Cookie, serve request
     B->>V: SETNX refresh:lock
     V-->>B: held by A
     Note over B: token still valid: serve now.<br/>token expired: poll refresh:result<br/>(100ms interval, 3s budget)
     B->>V: GET refresh:result
-    V-->>B: sealed cookie
-    B-->>B: adopt cookie, serve request
+    V-->>B: sealed cookie and access token
+    B-->>B: adopt both, serve request
 ```
 
-When Valkey is down the lock is skipped and rotation proceeds uncoordinated: a
-concurrent tab can then trip reuse detection and cost that user a re-login.
-Availability wins over that edge while the cache is out.
+When Valkey is down the access token cannot be read and the lock is skipped,
+so every signed-in request rotates, uncoordinated: requests one browser fires
+in parallel can then trip reuse detection and cost that user a re-login.
+Requests keep being served while the cache is out; sessions are what it costs.
 
 ## Running it
 
@@ -120,10 +131,11 @@ fails, then crash-loops until `bff-valkey` is up); every later Valkey failure
 is handled per-request instead.
 
 Health endpoints answer unconditionally: `GET /healthz` and `GET /readyz` both
-return 200 with no dependency checks. That is deliberate: the bff has no hard
-runtime dependencies (denylist and caches fail open, downstream calls degrade
-per-request with 502s), and the only public service must not unpublish itself
-while Valkey is unreachable. There is no migrate mode, no init
+return 200 with no dependency checks. That is deliberate: the only public
+service must not unpublish itself while a dependency is unreachable. A Valkey
+outage degrades it (signed-in requests rotate through auth, caches and the
+denylist fail open) and a downstream outage answers 502 per request; neither
+takes the pod out of rotation. There is no migrate mode, no init
 container, and no database. The probes are a pod-only surface: kubelet hits
 them directly, and the gateway answers 404 on both paths instead of proxying
 them (the `internal-probes` rule in the bff ApisixRoute), so probing the
@@ -183,17 +195,19 @@ scraped through the `bff-valkey` ServiceMonitor; those series carry
 
 Key families, all written by the bff:
 
-| Pattern                            | Holds                                             | TTL                              |
-| ---------------------------------- | ------------------------------------------------- | -------------------------------- |
-| `denylist:<jti>`                   | revoked access-token ids                          | access-token life + 1 min leeway |
-| `refresh:lock:<sha256(refresh)>`   | rotation singleflight lock                        | 10s                              |
-| `refresh:result:<sha256(refresh)>` | published rotation result (AES-GCM sealed cookie) | 60s                              |
-| `me:v4:<sub>`                      | composed `/api/me` body                           | `ME_CACHE_TTL` (45s)             |
-| `recs:v1:<sub>`                    | composed recommendations body                     | `RECS_CACHE_TTL` (1h)            |
+| Pattern                            | Holds                                                              | TTL                                                  |
+| ---------------------------------- | ------------------------------------------------------------------ | ---------------------------------------------------- |
+| `denylist:<jti>`                   | revoked access-token ids                                           | access-token life + 1 min leeway                     |
+| `refresh:lock:<sha256(refresh)>`   | rotation singleflight lock                                         | 10s                                                  |
+| `session:access:<sha256(refresh)>` | a session's access token (AES-GCM sealed)                          | until the token expires (`ACCESS_TOKEN_TTL` at most) |
+| `refresh:result:<sha256(refresh)>` | published rotation result (AES-GCM sealed cookie and access token) | 60s                                                  |
+| `me:v4:<sub>`                      | composed `/api/me` body                                            | `ME_CACHE_TTL` (45s)                                 |
+| `recs:v1:<sub>`                    | composed recommendations body                                      | `RECS_CACHE_TTL` (1h)                                |
 
-Nothing secret rests in Valkey in the clear: the published rotation result is
-the same ciphertext the browser holds. Every key carries a TTL, so memory
-growth beyond steady state means traffic growth, not a leak.
+Nothing secret rests in Valkey in the clear: access tokens and published
+rotation results are AES-GCM ciphertext under the cookie key. Every key
+carries a TTL, so memory growth beyond steady state means traffic growth, not
+a leak.
 
 Client-side pool health comes from the valkeykit instruments registered at
 connect time (no pgkit metrics exist for this service; it has no Postgres):
@@ -227,17 +241,17 @@ instrumentation; domain counters are registered on the meter
 `github.com/levonn-dev/vgkeep/services/bff`. `http_route` values are the
 mux patterns, method-prefixed (`GET /api/me`, `POST /api/otlp/v1/traces`).
 
-| Prometheus name                                                                  | Instrument                           | Unit        | Labels (bounded values)                                                                                                                                                                                                                                    | Answers                                                                                                                                                                                                         |
-| -------------------------------------------------------------------------------- | ------------------------------------ | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `http_server_request_duration_seconds_{count,sum,bucket}`                        | histogram                            | s           | `http_route`, `http_response_status_code`                                                                                                                                                                                                                  | RED for every route; 502s are upstream faults                                                                                                                                                                   |
-| `go_goroutine_count`                                                             | gauge                                | goroutines  | none                                                                                                                                                                                                                                                       | leak or stall detection                                                                                                                                                                                         |
-| `go_memory_used_bytes`                                                           | gauge                                | bytes       | none                                                                                                                                                                                                                                                       | heap pressure against the 128Mi limit                                                                                                                                                                           |
-| `vg_valkeykit_pool_*` (five series above)                                        | counters + gauges                    | mixed       | none                                                                                                                                                                                                                                                       | client pool sizing and saturation                                                                                                                                                                               |
-| `redis_memory_used_bytes`, `redis_evicted_keys_total`, `redis_connected_clients` | exporter                             | mixed       | `service="bff-valkey"`                                                                                                                                                                                                                                     | server-side cache health                                                                                                                                                                                        |
-| `vg_bff_cache_fail_open_total`                                                   | counter (`vg.bff.cache.fail_open`)   | `{event}`   | `op`: `denylist_add`, `denylist_check`, `me_get`, `me_put`, `me_invalidate`, `recs_get`, `recs_put`, `recs_invalidate`, `refresh_lock`, `refresh_unlock`, `refresh_publish`, `refresh_result`, `social_summary`, `social_publish_event`, `comment_authors` | Valkey operations skipped by failing open, plus non-Valkey composition calls that degrade the same way (social counts, the publish event, and batched comment-author cards); the denylist ops feed a page alert |
-| `vg_bff_auth_logins_total`                                                       | counter (`vg.bff.auth.logins`)       | `{login}`   | `flow`: `login`, `link`; `outcome`: `success`, `failed`, `email_unverified`, `provider_error`, `conflict`                                                                                                                                                  | did logins or account links regress, and how are they failing                                                                                                                                                   |
-| `vg_bff_session_refreshes_total`                                                 | counter (`vg.bff.session.refreshes`) | `{refresh}` | `outcome`: `rotated`, `adopted`, `deferred`, `rejected`, `reuse_revoked`, `failed`, `adopt_timeout`                                                                                                                                                        | are sessions staying alive; a `rejected`/`reuse_revoked`/`failed` climb is users being logged out                                                                                                               |
-| `vg_bff_cache_lookups_total`                                                     | counter (`vg.bff.cache.lookups`)     | `{lookup}`  | `cache`: `me`, `recs`; `outcome`: `hit`, `miss`                                                                                                                                                                                                            | are the composition caches absorbing load; a hit-ratio drop after a deploy means a key-version bump or TTL misconfig                                                                                        |
+| Prometheus name                                                                  | Instrument                           | Unit        | Labels (bounded values)                                                                                                                                                                                                                                                                                 | Answers                                                                                                                                                                                                         |
+| -------------------------------------------------------------------------------- | ------------------------------------ | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `http_server_request_duration_seconds_{count,sum,bucket}`                        | histogram                            | s           | `http_route`, `http_response_status_code`                                                                                                                                                                                                                                                               | RED for every route; 502s are upstream faults                                                                                                                                                                   |
+| `go_goroutine_count`                                                             | gauge                                | goroutines  | none                                                                                                                                                                                                                                                                                                    | leak or stall detection                                                                                                                                                                                         |
+| `go_memory_used_bytes`                                                           | gauge                                | bytes       | none                                                                                                                                                                                                                                                                                                    | heap pressure against the 128Mi limit                                                                                                                                                                           |
+| `vg_valkeykit_pool_*` (five series above)                                        | counters + gauges                    | mixed       | none                                                                                                                                                                                                                                                                                                    | client pool sizing and saturation                                                                                                                                                                               |
+| `redis_memory_used_bytes`, `redis_evicted_keys_total`, `redis_connected_clients` | exporter                             | mixed       | `service="bff-valkey"`                                                                                                                                                                                                                                                                                  | server-side cache health                                                                                                                                                                                        |
+| `vg_bff_cache_fail_open_total`                                                   | counter (`vg.bff.cache.fail_open`)   | `{event}`   | `op`: `access_delete`, `access_get`, `access_put`, `denylist_add`, `denylist_check`, `me_get`, `me_put`, `me_invalidate`, `recs_get`, `recs_put`, `recs_invalidate`, `refresh_lock`, `refresh_unlock`, `refresh_publish`, `refresh_result`, `social_summary`, `social_publish_event`, `comment_authors` | Valkey operations skipped by failing open, plus non-Valkey composition calls that degrade the same way (social counts, the publish event, and batched comment-author cards); the denylist ops feed a page alert |
+| `vg_bff_auth_logins_total`                                                       | counter (`vg.bff.auth.logins`)       | `{login}`   | `flow`: `login`, `link`; `outcome`: `success`, `failed`, `email_unverified`, `provider_error`, `conflict`                                                                                                                                                                                               | did logins or account links regress, and how are they failing                                                                                                                                                   |
+| `vg_bff_session_refreshes_total`                                                 | counter (`vg.bff.session.refreshes`) | `{refresh}` | `outcome`: `rotated`, `adopted`, `deferred`, `rejected`, `reuse_revoked`, `failed`, `adopt_timeout`                                                                                                                                                                                                     | are sessions staying alive; a `rejected`/`reuse_revoked`/`failed` climb is users being logged out                                                                                                               |
+| `vg_bff_cache_lookups_total`                                                     | counter (`vg.bff.cache.lookups`)     | `{lookup}`  | `cache`: `me`, `recs`; `outcome`: `hit`, `miss`                                                                                                                                                                                                                                                         | are the composition caches absorbing load; a hit-ratio drop after a deploy means a key-version bump or TTL misconfig                                                                                            |
 
 Emission sites for the domain counters beyond `fail_open`:
 
@@ -251,13 +265,15 @@ Emission sites for the domain counters beyond `fail_open`:
   health belongs to the auth service.
 - `vg.bff.session.refreshes`: one increment per refresh attempt at the
   terminal points of `refreshSession` and `adoptRefreshResult`. `rotated` is
-  a successful rotation, `adopted` covers both adoption paths (post-lock
+  a successful rotation (the token was near expiry or absent from the cache),
+  `adopted` covers both adoption paths (post-lock
   result read and the poll), `deferred` means auth or its role source was
   unavailable but the current token still had life (request served, refresh
   postponed), `rejected` is a non-reuse 401 from auth, `reuse_revoked` is
-  reuse detection killing the family, `failed` is a refresh error with an
-  expired token (user saw 502/503) or a rotation whose successor could not
-  be parsed or sealed (user saw 401/500), `adopt_timeout` is the adoption
+  reuse detection killing the family, `failed` is a refresh error with no
+  usable token, expired or not cached (user saw 502/503), or a rotation whose
+  successor could not be parsed or sealed (user saw 401/500),
+  `adopt_timeout` is the adoption
   poll giving up: budget expiry, a Valkey read error or unreadable result
   mid-poll, or the caller disconnecting while waiting (user saw 401; the
   browser retry adopts the late result). A request that finds the rotation
@@ -273,7 +289,7 @@ Emission sites for the domain counters beyond `fail_open`:
 Lines worth knowing: `http request` (INFO, one per request: `method`,
 `path`, `status`, `duration_ms`), `dependency unavailable; failing open` (WARN,
 `op`, `err`), `login failed` (WARN, `err`), `token refresh failed` (WARN,
-`err`), `refresh chain revocation failed` (ERROR, `err`), `cookie seal failed`
+`err`), `refresh chain revocation failed` (ERROR, `err`), `session seal failed`
 (ERROR, `err`), `bff listening` (INFO, `addr`, `serve_static`). All are JSON
 on stdout and shipped to Loki with `trace_id` attached.
 
@@ -485,8 +501,12 @@ Logs:
 
 ### 1. Valkey unreachable
 
-Requests keep succeeding; the service fails open. Confirm on the "Valkey
-fail-open events by op" panel, or:
+Requests keep succeeding, at a cost. Caches and the denylist fail open, and
+because access tokens live in Valkey every signed-in request rotates its
+session through auth with no rotation lock: expect `rotated` to climb on
+"Session refresh outcomes", auth's refresh load to track request rate, and
+`reuse_revoked` re-logins for browsers that fire requests in parallel. Confirm
+on the "Valkey fail-open events by op" panel, or:
 
 ```promql
 sum by (op) (increase(vg_bff_cache_fail_open_total[5m]))
@@ -734,15 +754,17 @@ relays and key material.
   kubectl -n vgkeep rollout restart statefulset/bff-valkey
   ```
 
-  Consequences are scenario 1's for the restart window plus a cold-cache
+  Consequences are scenario 1's for the restart window plus one rotation per
+  session on its next request (its cached access token is gone), a cold-cache
   latency bump on `/api/me` and `/api/recommendations`, and denylist entries
   lost until their tokens expire (5 minutes max).
 
 ## Capacity and rollout
 
-One replica (`replicas: 1`), stateless by construction: session state lives in
-the cookie, so scale-out needs no session affinity, and the refresh
-singleflight already coordinates across replicas through Valkey. Requests are
+One replica (`replicas: 1`) holding no state of its own: the cookie carries
+the refresh token and Valkey the access token, so scale-out needs no session
+affinity, and the refresh singleflight already coordinates across replicas
+through Valkey. Requests are
 `cpu: 50m, memory: 64Mi` with a 128Mi memory limit and no CPU limit;
 bff-valkey runs the same shape. Watch "Working-set memory by pod" (what the OOM
 killer acts on) against the 128Mi limit before raising replicas for memory
@@ -757,8 +779,8 @@ Inert on the single-node dev cluster, correct shape on many.
 A rollout is a default RollingUpdate: the new pod surges up, its probes
 (liveness `/healthz`, readiness `/readyz`, default kubelet timings) pass as
 soon as the HTTP server answers because readiness is unconditional, then the
-old pod terminates. In-flight sessions carry over untouched (cookies, not
-server state). The SPA ships inside the binary, so a frontend deploy is the
+old pod terminates. In-flight sessions carry over untouched (the cookie and
+Valkey hold them, not the pod). The SPA ships inside the binary, so a frontend deploy is the
 same rollout: `index.html` is `no-cache`, browsers pick up the new bundle on
 the next navigation, and a pre-rollout tab can 404 on a lazily loaded
 content-hashed chunk until it reloads. A secret-shape change re-rolls pods via

@@ -2,8 +2,10 @@ package session
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
@@ -51,33 +53,91 @@ func TestParseClaimsRejectsMissingFields(t *testing.T) {
 	}
 }
 
+// TestParseClaimsIgnoresAlgorithm pins that claim extraction never depends on which signature
+// algorithms this binary knows: the bff reads claims, it does not verify.
+func TestParseClaimsIgnoresAlgorithm(t *testing.T) {
+	exp := time.Now().Add(5 * time.Minute).Truncate(time.Second)
+	enc := base64.RawURLEncoding.EncodeToString
+	raw := enc([]byte(`{"alg":"ML-DSA-44","kid":"k1","typ":"JWT"}`)) + "." +
+		enc([]byte(`{"sub":"user-1","jti":"jti-1","exp":`+strconv.FormatInt(exp.Unix(), 10)+`}`)) + "." +
+		enc(make([]byte, 2420))
+	c, err := ParseClaims(raw)
+	if err != nil {
+		t.Fatalf("ParseClaims: %v", err)
+	}
+	if c.Sub != "user-1" || c.JTI != "jti-1" || !c.Exp.Equal(exp) {
+		t.Fatalf("claims = %+v", c)
+	}
+}
+
 func TestCodecRoundTrip(t *testing.T) {
 	codec, err := NewCodec(testKey, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	in := Session{AccessToken: "acc", RefreshToken: "ref"}
-	sealed, err := codec.Seal(in)
-	if err != nil {
+	for name, pair := range map[string]struct {
+		seal func(string) (string, error)
+		open func(string) (string, error)
+	}{
+		"refresh": {codec.SealRefresh, codec.OpenRefresh},
+		"access":  {codec.SealAccess, codec.OpenAccess},
+	} {
+		sealed, err := pair.seal("token-value")
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		out, err := pair.open(sealed)
+		if err != nil || out != "token-value" {
+			t.Fatalf("%s roundtrip = %q, %v", name, out, err)
+		}
+		// Two seals of the same token differ (random nonce).
+		sealed2, _ := pair.seal("token-value")
+		if sealed == sealed2 {
+			t.Fatalf("%s seals should be nonce-randomized", name)
+		}
+	}
+}
+
+// TestCodecSealsAreDomainSeparated pins that a value sealed for the cache never opens as
+// a cookie and a cookie never opens as a cached access token.
+func TestCodecSealsAreDomainSeparated(t *testing.T) {
+	codec, _ := NewCodec(testKey, true)
+	access, _ := codec.SealAccess("token")
+	refresh, _ := codec.SealRefresh("token")
+	if _, err := codec.OpenRefresh(access); err == nil {
+		t.Fatal("a sealed access token opened as a session cookie")
+	}
+	if _, err := codec.OpenAccess(refresh); err == nil {
+		t.Fatal("a session cookie opened as a sealed access token")
+	}
+}
+
+// TestOpenRefreshRejectsTokenPairCookies pins that a cookie in the earlier layout (a JSON
+// token pair sealed under the vg_session/v1 label) no longer opens: its holder signs in again.
+func TestOpenRefreshRejectsTokenPairCookies(t *testing.T) {
+	codec, _ := NewCodec(testKey, true)
+	nonce := make([]byte, codec.aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
 		t.Fatal(err)
 	}
-	out, err := codec.Open(sealed)
-	if err != nil {
-		t.Fatal(err)
+	sealed := codec.aead.Seal(nonce, nonce, []byte(`{"a":"access","r":"refresh"}`), []byte("vg_session/v1"))
+	if _, err := codec.OpenRefresh(base64.RawURLEncoding.EncodeToString(sealed)); err == nil {
+		t.Fatal("a token-pair cookie must not open")
 	}
-	if out != in {
-		t.Fatalf("roundtrip = %+v", out)
-	}
-	// Two seals of the same session differ (random nonce).
-	sealed2, _ := codec.Seal(in)
-	if sealed == sealed2 {
-		t.Fatal("seals should be nonce-randomized")
+}
+
+func TestCodecRejectsEmptyTokens(t *testing.T) {
+	codec, _ := NewCodec(testKey, true)
+	for name, seal := range map[string]func(string) (string, error){"refresh": codec.SealRefresh, "access": codec.SealAccess} {
+		if _, err := seal(""); err == nil {
+			t.Fatalf("%s: sealing an empty token must fail", name)
+		}
 	}
 }
 
 func TestCodecRejectsTampering(t *testing.T) {
 	codec, _ := NewCodec(testKey, true)
-	sealed, _ := codec.Seal(Session{AccessToken: "a", RefreshToken: "r"})
+	sealed, _ := codec.SealRefresh("refresh-token")
 	// Flip a byte in the middle of the ciphertext (past the 12-byte nonce, deterministic regardless of case).
 	mid := len(sealed) / 2
 	flipped := sealed[:mid] + string(rune(sealed[mid]^1)) + sealed[mid+1:]
@@ -87,12 +147,12 @@ func TestCodecRejectsTampering(t *testing.T) {
 		sealed[:len(sealed)-2] + "zz",
 		flipped,
 	} {
-		if _, err := codec.Open(bad); err == nil {
+		if _, err := codec.OpenRefresh(bad); err == nil {
 			t.Fatalf("want error for tampered value %q", bad[:min(8, len(bad))])
 		}
 	}
 	other, _ := NewCodec("b3RoZXIta2V5LW90aGVyLWtleS1vdGhlci1rZXktMDE=", true) // different 32 bytes
-	if _, err := other.Open(sealed); err == nil {
+	if _, err := other.OpenRefresh(sealed); err == nil {
 		t.Fatal("want error opening with a different key")
 	}
 }
@@ -156,14 +216,14 @@ func TestContextRoundTrip(t *testing.T) {
 // a padded-URLEncoding re-encoding a non-strict decoder would accept, Open must reject.
 func TestOpenRejectsNonCanonicalBase64(t *testing.T) {
 	codec, _ := NewCodec(testKey, true)
-	sealed, _ := codec.Seal(Session{AccessToken: "a", RefreshToken: "r"})
+	sealed, _ := codec.SealRefresh("r")
 	raw, err := base64.RawURLEncoding.DecodeString(sealed)
 	if err != nil {
 		t.Fatal(err)
 	}
 	padded := base64.URLEncoding.EncodeToString(raw)
 	if padded != sealed {
-		if _, err := codec.Open(padded); err == nil {
+		if _, err := codec.OpenRefresh(padded); err == nil {
 			t.Fatal("Open accepted a padded base64 variant; decode must be strict/raw")
 		}
 	}
@@ -182,8 +242,8 @@ func TestCodecUsesFullKeyWidth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sealed, _ := ca.Seal(Session{AccessToken: "a", RefreshToken: "r"})
-	if _, err := cb.Open(sealed); err == nil {
+	sealed, _ := ca.SealRefresh("r")
+	if _, err := cb.OpenRefresh(sealed); err == nil {
 		t.Fatal("codec ignored the tail of the key (AES-128 downgrade?)")
 	}
 }

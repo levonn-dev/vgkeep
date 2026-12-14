@@ -40,6 +40,9 @@ type SessionCache interface {
 	ReleaseRefreshLock(ctx context.Context, key, holder string) error
 	PutRefreshResult(ctx context.Context, key, sealed string, ttl time.Duration) error
 	GetRefreshResult(ctx context.Context, key string) (string, error)
+	PutAccessToken(ctx context.Context, key, sealed string, ttl time.Duration) error
+	GetAccessToken(ctx context.Context, key string) (string, error)
+	DeleteAccessToken(ctx context.Context, key string) error
 	GetMe(ctx context.Context, sub string) ([]byte, error)
 	PutMe(ctx context.Context, sub string, body []byte, ttl time.Duration) error
 	GetRecs(ctx context.Context, sub string) ([]byte, error)

@@ -9,8 +9,8 @@ Everything it dials stays in-cluster: auth, user, collection, enrichment, social
 
 What it owns:
 
-- The browser session end to end: the sealed `__Host-vg_session` cookie, transparent token refresh, the jti
-  denylist, CSRF origin checks on mutating methods, and the security-header set on every response.
+- The browser session end to end: the sealed `__Host-vg_session` cookie, the access token sealed into
+  `bff-valkey`, transparent token refresh, the jti denylist, CSRF origin checks on mutating methods, and the security-header set on every response.
 - SPA delivery: with `SERVE_STATIC` on (the in-cluster default) the Vite bundle ships embedded in the binary.
 - Cross-service composition: `GET /api/me`, `/api/recommendations`, the shared profile and shelf pages, feed and
   Explore hydration, and the account-deletion purge ordering.
@@ -109,7 +109,8 @@ actor and endpoint altitude and links it:
 ### Session refresh, reuse revocation, logout
 
 Refresh is transparent: the session middleware rotates the token pair inside whatever request arrives with less
-than `REFRESH_WINDOW` (30s) left on the access token. Exactly one rotation may happen per session; concurrent
+than `REFRESH_WINDOW` (30s) left on the access token, or with no access token cached for its cookie (the entry
+expired, or the cache was flushed or is unreachable). Exactly one rotation may happen per session; concurrent
 tabs adopt the published result instead of rotating again, because a second rotation of the same refresh token
 is what reuse detection punishes.
 
@@ -122,26 +123,28 @@ sequenceDiagram
     participant B as bff
     participant V as bff-valkey
     participant A as auth
-    S->>B: GET /api/entries (cookie with under 30s of access-token life)
+    S->>B: GET /api/entries (session cookie)
+    B->>V: read the session's sealed access token
+    V-->>B: under 30s of life left, or none cached
     B->>A: rotate the refresh token
     alt rotation succeeds
         A-->>B: new token pair
-        B->>V: publish the sealed result for concurrent tabs
-        B-->>S: 200 with Set-Cookie (rotated session)
+        B->>V: cache the sealed access token, publish the sealed result for concurrent tabs
+        B-->>S: 200 with Set-Cookie (rotated refresh token)
     else reuse detected (this token was already rotated)
         A-->>B: family revoked, still-live jti list
         B->>V: denylist the reported jtis
         B-->>S: 401, cookie cleared (re-login)
     end
     S->>B: POST /api/auth/logout
-    B->>V: denylist the session jti
+    B->>V: denylist the session jti, drop the cached access token
     B->>A: revoke the refresh chain
     B-->>S: 204, cookie cleared
 ```
 
 Not drawn: when auth is unreachable and the current token still has life, the request is served on it and the
-refresh is deferred; a request whose token is already expired and cannot rotate or adopt in time answers 401,
-502, or 503 depending on the failing leg. Denylist entries live at most the access-token TTL plus one minute of leeway.
+refresh is deferred; a request whose token is expired or not cached and cannot rotate or adopt in time answers
+401, 502, or 503 depending on the failing leg. Denylist entries live at most the access-token TTL plus one minute of leeway.
 Logout is idempotent and best-effort: the cookie is cleared even when the denylist write or the revocation call
 fails.
 
@@ -295,19 +298,23 @@ the app. The pipeline behind the agent is described in [docs/runbooks/stack.md](
 No Postgres, no migrations, no entity diagram. The service's state is a cookie, a keyspace, and an embedded
 filesystem.
 
-The session lives in the browser: `__Host-vg_session` carries the access and refresh token pair sealed with
-AES-256-GCM under `COOKIE_KEY` (AAD `vg_session/v1`), Max-Age set to the refresh token's remaining life so cookie
-and session expire together. Because the cookie is the session store, scale-out needs no affinity.
+The session is split in two. `__Host-vg_session` carries the refresh token sealed with AES-256-GCM under
+`COOKIE_KEY` (AAD `vg_session/v2`), Max-Age set to the refresh token's remaining life so cookie and session
+expire together. The access token is sealed under the same key (AAD `vg_access/v1`) and cached in `bff-valkey`
+under the refresh token's hash until it expires: an ML-DSA-44 access token is about 3.6 KB, more than a cookie
+can carry next to anything else. Neither half lives in the pod, so scale-out needs no affinity; a session whose
+cached half is gone rotates through auth on its next request.
 
 The `bff-valkey` keyspace, written only by the bff:
 
-| Key pattern                        | Holds                                    | TTL                    | Written by                                 |
-| ---------------------------------- | ---------------------------------------- | ---------------------- | ------------------------------------------ |
-| `denylist:<jti>`                   | revoked access-token ids                 | token life + 1 minute  | logout, reuse revocation, account deletion |
-| `refresh:lock:<sha256(refresh)>`   | rotation singleflight lock               | 10s                    | the refresh path                           |
-| `refresh:result:<sha256(refresh)>` | published rotation result, sealed cookie | 60s                    | the winning rotation                       |
-| `me:v4:<sub>`                      | composed `/api/me` body                  | `ME_CACHE_TTL` (45s)   | `GET /api/me`                              |
-| `recs:v1:<sub>`                    | composed recommendations body            | `RECS_CACHE_TTL` (1h)  | `GET /api/recommendations`                 |
+| Key pattern                        | Holds                                                     | TTL                     | Written by                                 |
+| ---------------------------------- | --------------------------------------------------------- | ----------------------- | ------------------------------------------ |
+| `denylist:<jti>`                   | revoked access-token ids                                  | token life + 1 minute   | logout, reuse revocation, account deletion |
+| `refresh:lock:<sha256(refresh)>`   | rotation singleflight lock                                | 10s                     | the refresh path                           |
+| `session:access:<sha256(refresh)>` | the session's sealed access token                         | until the token expires | login, link, and every rotation            |
+| `refresh:result:<sha256(refresh)>` | published rotation result, sealed cookie and access token | 60s                     | the winning rotation                       |
+| `me:v4:<sub>`                      | composed `/api/me` body                                   | `ME_CACHE_TTL` (45s)    | `GET /api/me`                              |
+| `recs:v1:<sub>`                    | composed recommendations body                             | `RECS_CACHE_TTL` (1h)   | `GET /api/recommendations`                 |
 
 Three invariants hold across the table: every key carries a TTL, keys derived from the refresh token are hashed
 so the raw token never appears as a key, and no token material rests in Valkey in the clear (the published
@@ -350,10 +357,11 @@ Middleware in request order: `httpkit.Recover`, otelhttp with `httpkit.RouteLabe
 middleware) wraps only the `/api/` routes with a 1 MiB read cap; the SPA catch-all and the probes never pass
 through it, and by the time it runs, `Authenticate` has already answered any 401.
 
-Access-token claims are parsed without signature verification, on purpose: the cookie is AES-GCM sealed with the
-bff's own key, so anything that opens is something this service sealed, and signature verification belongs to
-the downstream services' jwtauth middleware. The AAD label `vg_session/v1` domain-separates the seal; changing
-it invalidates every live cookie.
+Access-token claims are parsed without signature verification, on purpose: the cookie and the cached access
+token are AES-GCM sealed with the bff's own key, so anything that opens is something this service sealed, and
+signature verification belongs to the downstream services' jwtauth middleware. Claims are read straight from the
+token payload, so the bff needs no knowledge of the signature algorithm. The AAD labels domain-separate the two
+seals; changing `vg_session/v2` invalidates every live cookie.
 
 ## Configuration
 

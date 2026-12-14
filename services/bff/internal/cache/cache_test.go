@@ -195,3 +195,35 @@ func TestRefreshLockExpires(t *testing.T) {
 		t.Fatalf("a crashed holder's lock must expire: ok=%v err=%v", ok, err)
 	}
 }
+
+func TestAccessToken(t *testing.T) {
+	c, client := newTestCacheWithClient(t)
+	ctx := context.Background()
+
+	if v, err := c.GetAccessToken(ctx, "key-1"); err != nil || v != "" {
+		t.Fatalf("absent token: v=%q err=%v, want empty and nil", v, err)
+	}
+	if err := c.PutAccessToken(ctx, "key-1", "sealed-token", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := c.GetAccessToken(ctx, "key-1"); err != nil || v != "sealed-token" {
+		t.Fatalf("stored token: v=%q err=%v", v, err)
+	}
+	if v, _ := c.GetAccessToken(ctx, "key-2"); v != "" {
+		t.Fatalf("another session's key returned %q", v)
+	}
+	// The entry must not outlive the token it holds.
+	if ttl := client.TTL(ctx, "session:access:key-1").Val(); ttl <= 0 || ttl > time.Minute {
+		t.Fatalf("ttl = %v, want within (0, 1m]", ttl)
+	}
+
+	if err := c.DeleteAccessToken(ctx, "key-1"); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := c.GetAccessToken(ctx, "key-1"); v != "" {
+		t.Fatalf("deleted token still returned: %q", v)
+	}
+	if err := c.DeleteAccessToken(ctx, "key-1"); err != nil {
+		t.Fatalf("deleting an absent token must not error: %v", err)
+	}
+}

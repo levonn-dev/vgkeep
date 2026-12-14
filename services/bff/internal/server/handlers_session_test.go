@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -38,7 +39,8 @@ func TestLoginProviderRedirects(t *testing.T) {
 
 func TestLoginDevSetsCookieAndGoesHome(t *testing.T) {
 	access := mintAccess(t, "u1", "j1", time.Now().Add(5*time.Minute))
-	h := newTestHandlers(t, newStubCache(), &stubAuth{
+	fc := newStubCache()
+	h := newTestHandlers(t, fc, &stubAuth{
 		dev: func(_ context.Context, user string) (authclient.TokenPair, error) {
 			if user != "alice" {
 				t.Errorf("user = %q", user)
@@ -56,8 +58,15 @@ func TestLoginDevSetsCookieAndGoesHome(t *testing.T) {
 	if len(cs) != 1 || cs[0].Name != session.CookieName || cs[0].MaxAge != 2000 || !cs[0].HttpOnly {
 		t.Fatalf("cookies = %+v", cs)
 	}
-	if opened, err := h.codec.Open(cs[0].Value); err != nil || opened.RefreshToken != "r1" {
-		t.Fatalf("cookie content: %+v err=%v", opened, err)
+	if opened, err := h.codec.OpenRefresh(cs[0].Value); err != nil || opened != "r1" {
+		t.Fatalf("cookie content: %q err=%v", opened, err)
+	}
+	// The cookie carries the refresh token alone; the access token is sealed into the cache.
+	if len(cs[0].Value) > 256 || strings.Contains(cs[0].Value, access) {
+		t.Fatalf("cookie value is %d chars; the access token must not ride it", len(cs[0].Value))
+	}
+	if fc.cachedAccess(h, "r1") != access {
+		t.Fatal("login should cache the access token under its refresh token")
 	}
 }
 
@@ -198,8 +207,8 @@ func TestCallbackLinkOutcomes(t *testing.T) {
 		if sessCookie == nil || clearedState == nil || clearedState.MaxAge >= 0 {
 			t.Fatalf("cookies = %+v", cs)
 		}
-		if opened, err := h.codec.Open(sessCookie.Value); err != nil || opened.RefreshToken != "r1" {
-			t.Fatalf("cookie content: %+v err=%v", opened, err)
+		if opened, err := h.codec.OpenRefresh(sessCookie.Value); err != nil || opened != "r1" {
+			t.Fatalf("cookie content: %q err=%v", opened, err)
 		}
 	})
 
@@ -269,6 +278,9 @@ func TestLogout(t *testing.T) {
 	}
 	if len(fc.denyAdds) != 1 || fc.denyAdds[0][0] != "j1" {
 		t.Fatalf("denylist adds = %v", fc.denyAdds)
+	}
+	if _, cached := fc.access[session.RefreshKey("r1")]; cached {
+		t.Fatal("logout should drop the cached access token")
 	}
 }
 
