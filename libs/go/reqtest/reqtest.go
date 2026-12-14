@@ -1,10 +1,12 @@
 // Package reqtest provides shared HTTP test mechanics: request building with an
 // optional bearer and JSON body, a constructed client behind an httptest.Server,
-// problem+json assertions, JSON body decoding, and async condition polling.
+// problem+json assertions, JSON body decoding, async condition polling, and the
+// TLS key-exchange policy assertion.
 package reqtest
 
 import (
 	"bytes"
+	"crypto/tls"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -125,4 +127,24 @@ func WaitFor(t *testing.T, timeout time.Duration, check func() bool) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	t.Fatal("condition not reached in time")
+}
+
+// AssertClassicalKeyExchangeRefused fails t unless this binary refuses a TLS handshake
+// restricted to classical key-exchange groups, the effect of `godebug tlskex=pq` in the
+// module's go.mod.
+func AssertClassicalKeyExchangeRefused(t *testing.T) {
+	t.Helper()
+	classical := []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	srv.TLS = &tls.Config{CurvePreferences: classical, MinVersion: tls.VersionTLS13}
+	srv.StartTLS()
+	defer srv.Close()
+
+	client := srv.Client()
+	client.Transport.(*http.Transport).TLSClientConfig.CurvePreferences = classical
+	resp, err := client.Get(srv.URL)
+	if err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("a classical-only TLS handshake completed; the module's go.mod needs `godebug tlskex=pq`")
+	}
 }

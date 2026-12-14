@@ -314,6 +314,32 @@ tasks:
       - task: grant-fixture-admin
       - task: frontend:e2e
 
+  probe:tls:
+    desc: 'Prove every datastore in the running dev stack accepts the hybrid post-quantum TLS key exchange and refuses a classical-only client. Each probe runs inside the datastore pod itself: its NetworkPolicy admits only the owning service.'
+    cmds:
+      - |
+        for sts in $(kubectl -n vgkeep get statefulset -o name | grep -- '-pg$'); do
+          kubectl -n vgkeep exec "$sts" -c postgres -- sh -c '
+            conn="host=localhost sslmode=require user=$POSTGRES_USER dbname=$POSTGRES_DB"
+            printf "openssl_conf = c\n[c]\nssl_conf = s\n[s]\nsystem_default = d\n[d]\nGroups = X25519:P-256:P-384\n" > /tmp/classical.cnf
+            trap "rm -f /tmp/classical.cnf" EXIT
+            psql "$conn" -Atc "select 1" >/dev/null || { echo "default client refused"; exit 1; }
+            if OPENSSL_CONF=/tmp/classical.cnf psql "$conn" -Atc "select 1" >/dev/null 2>&1; then
+              echo "classical-only client accepted"; exit 1
+            fi' || { echo "$sts FAILED"; exit 1; }
+          echo "$sts: hybrid only"
+        done
+      - |
+        for sts in $(kubectl -n vgkeep get statefulset -o name | grep -- '-valkey$'); do
+          kubectl -n vgkeep exec "$sts" -c valkey -- sh -c '
+            openssl s_client -connect localhost:6379 -groups X25519MLKEM768 </dev/null 2>/dev/null |
+              grep -q "Negotiated TLS1.3 group: X25519MLKEM768" || { echo "hybrid group not negotiated"; exit 1; }
+            if openssl s_client -connect localhost:6379 -groups X25519:P-256:P-384 </dev/null >/dev/null 2>&1; then
+              echo "classical-only client accepted"; exit 1
+            fi' || { echo "$sts FAILED"; exit 1; }
+          echo "$sts: hybrid only"
+        done
+
   grant-fixture-admin:
     desc: 'Grant the admin role to the dev admin fixture (dev stack only; fixture-scoped, takes no arguments)'
     cmds:

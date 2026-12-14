@@ -2,6 +2,9 @@ module github.com/levonn-dev/vgkeep/services/enrichment
 
 go 1.27.5
 
+// Refuse classical TLS key exchange on every connection this service makes.
+godebug tlskex=pq
+
 replace github.com/levonn-dev/vgkeep/libs/go/catalogval => ../../libs/go/catalogval
 
 replace github.com/levonn-dev/vgkeep/libs/go/config => ../../libs/go/config

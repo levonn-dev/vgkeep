@@ -112,6 +112,11 @@ spec:
             - ssl_cert_file=/tls/tls.crt
             - -c
             - ssl_key_file=/tls/tls.key
+            - -c
+            - ssl_min_protocol_version=TLSv1.3
+            # Hybrid post-quantum key exchange only: a client offering classical groups alone is refused.
+            - -c
+            - ssl_groups=X25519MLKEM768
           env:
             - name: POSTGRES_DB
               value: {{ .Values.postgres.database | quote }}

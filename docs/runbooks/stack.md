@@ -64,6 +64,24 @@ auth's JWKS; NetworkPolicies restrict each hop to its intended callers
 each service to its own datastores). Enrichment's provider calls run in `stub` mode
 by default, so the whole stack works with zero real credentials.
 
+### Transport key exchange
+
+Every TLS connection in the stack uses a post-quantum hybrid key
+exchange, enforced from both ends. The Postgres and Valkey instances
+accept TLS 1.3 with the X25519MLKEM768 group and nothing else, and
+each service binary refuses a classical key exchange on any connection
+it opens, the third-party APIs included (`godebug tlskex=pq` in the
+service's go.mod, pinned by a test in each service).
+`task probe:tls` proves the datastore side against the running stack.
+
+A `tls: handshake failure` in a service log, or `no suitable key share`
+in a datastore log, means the client on that hop cannot offer the
+hybrid group: OpenSSL older than 3.5, a Go build older than 1.24, or a
+third-party endpoint that stopped offering it. Setting
+`GODEBUG=tlskex=all` on the affected Deployment lifts the service-side
+policy without a rebuild; the datastore side is the two TLS arguments
+in the shared chart templates.
+
 ## Telemetry pipeline
 
 ```mermaid
@@ -160,6 +178,11 @@ All dev-tier Tilt port-forwards; in-cluster, every service listens on
 | 5435  | collection-pg (`psql -h localhost -p 5435 -U collection collection`)                                |
 | 5436  | social-pg (`psql -h localhost -p 5436 -U social social`)                                            |
 | 5437  | enrichment-pg (`psql -h localhost -p 5437 -U enrichment enrichment`)                                |
+
+The Postgres forwards land on the pod's loopback, which Postgres trusts
+without TLS. A `psql` built on OpenSSL older than 3.5 cannot complete
+the server's TLS handshake and falls back to plaintext under its
+default `sslmode=prefer`; that traffic stays inside the kubectl tunnel.
 
 The three Valkey instances have no port-forward: TLS-only listeners,
 in-cluster callers only (triage goes through `kubectl exec` and
@@ -679,6 +702,10 @@ case entirely instead of alerting on it.
 - `task grant-fixture-admin` logs the dev `admin` fixture in (so its
   user row exists) and inserts the admin role into user-pg.
   Idempotent, fixture-scoped, dev stacks only.
+- `task probe:tls` connects to every datastore from inside its own pod
+  (its NetworkPolicy admits no one but the owning service) and fails
+  unless a default client connects and a classical-only client is
+  refused.
 - Bruno flows in `bruno/` exercise every API surface:
   `bruno/bff/` and `bruno/bff/admin/` are full user and admin
   journeys through the gateway on 8090; `bruno/auth/`, `bruno/user/`,

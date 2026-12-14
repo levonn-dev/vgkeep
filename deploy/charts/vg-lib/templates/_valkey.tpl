@@ -122,6 +122,11 @@ spec:
             - /tls/ca.crt
             - --tls-auth-clients
             - "no"
+            - --tls-protocols
+            - TLSv1.3
+            # Hybrid post-quantum key exchange only (the directive needs Valkey 9.2.2+).
+            - --tls-groups
+            - X25519MLKEM768
             - --save
             - ""
             - --appendonly

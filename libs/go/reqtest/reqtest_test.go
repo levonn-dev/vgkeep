@@ -358,3 +358,11 @@ func TestNewTestClient_ClosesServerOnCleanup(t *testing.T) {
 		t.Fatal("want the server to be closed once the test that booted it ends")
 	}
 }
+
+// This module carries no key-exchange policy, so a classical handshake completes and the
+// assertion must fail: that is what makes it a usable pin in the modules that do.
+func TestAssertClassicalKeyExchangeRefused_FailsWithoutThePolicy(t *testing.T) {
+	if !runFatal(reqtest.AssertClassicalKeyExchangeRefused) {
+		t.Fatal("assertion passed in a binary with no tlskex policy")
+	}
+}
