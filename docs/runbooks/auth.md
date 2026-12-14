@@ -3,7 +3,7 @@
 The auth service is the OIDC relying party and the only token issuer in
 vgkeep. It runs the authorization-code + PKCE dance against Google
 and Twitch (plus a fixture-only dev provider), resolves the verified
-identity to a user via the user service, and mints Ed25519 access JWTs
+identity to a user via the user service, and mints ML-DSA-44 access JWTs
 paired with opaque rotating refresh tokens. Every other service trusts
 its JWKS; nothing else in the system signs a token. It listens on 8080
 in-cluster, is never published by the gateway, and keeps all its state
@@ -22,8 +22,10 @@ What it serves, as an operator sees it:
   `alice`, `bob`, `admin`, or any `e2e-*` test fixture (answers 404
   unless `DEV_PROVIDER_ENABLED`). Fixtures are the only identities it
   can mint for; real accounts always go through a real provider.
-- Access tokens: EdDSA JWTs, `iss vgkeep-auth`, `aud vgkeep`,
-  5 minute TTL, `roles` claim read from the user service at mint time.
+- Access tokens: ML-DSA-44 JWTs (RFC 9964), `iss vgkeep-auth`,
+  `aud vgkeep`, 5 minute TTL, `roles` claim read from the user service
+  at mint time. The signature is 2,420 bytes, so a token is about
+  3.6 KB on the wire.
 - Refresh tokens: opaque, single-use, rotated on every
   `POST /token/refresh`; a session family hard-stops 720h (30 days)
   after login. Presenting a consumed token revokes the whole family and
@@ -38,8 +40,8 @@ What it serves, as an operator sees it:
 - Account deletion leg: `DELETE /users/{userId}/auth` erases the
   caller's identities and revokes every refresh family (self only).
 - `GET /providers` reports which login buttons can succeed right now.
-- `GET /.well-known/jwks.json` serves every non-retired Ed25519 public
-  key; consumed by user, enrichment, collection, and social via
+- `GET /.well-known/jwks.json` serves every non-retired ML-DSA-44 public
+  key as an `AKP` entry; consumed by user, enrichment, collection, and social via
   jwtauth. The bff never fetches it: the sealed session cookie is the
   trust boundary there.
 - `POST /internal/service-token` mints a short-lived (900s) machine
@@ -175,7 +177,7 @@ from `.env` (see `.env.example`).
 | ------------------------------------------- | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `HTTP_ADDR`                                 | `:8080`                                       | code default; the chart does not set it                                                                                                                                                                                                                         |
 | `DATABASE_URL`                              | required                                      | assembled in deployment.yaml: `postgres://auth:$(PG_PASSWORD)@auth-pg:5432/auth?sslmode=verify-full&sslrootcert=/etc/vg/pg-ca/ca.crt`; `PG_PASSWORD` from Secret `auth-pg-credentials` key `password` (store key `auth/pg-password`, `.env` `PG_AUTH_PASSWORD`) |
-| `JWT_SIGNING_KEY`                           | required                                      | Secret `auth-secrets` key `jwt-signing-key` (store key `auth/jwt-signing-key`, `.env` `AUTH_JWT_SIGNING_KEY`); base64 (std) 32-byte Ed25519 seed                                                                                                                |
+| `JWT_SIGNING_KEY`                           | required                                      | Secret `auth-secrets` key `jwt-signing-key` (store key `auth/jwt-signing-key`, `.env` `AUTH_JWT_SIGNING_KEY`); base64 (std) 32-byte ML-DSA-44 seed                                                                                                              |
 | `JWT_ISSUER`                                | `vgkeep-auth`                                 | values `env.jwtIssuer`                                                                                                                                                                                                                                          |
 | `JWT_AUDIENCE`                              | `vgkeep`                                      | values `env.jwtAudience`                                                                                                                                                                                                                                        |
 | `ACCESS_TOKEN_TTL`                          | `5m`                                          | values `env.accessTokenTtl`                                                                                                                                                                                                                                     |
@@ -225,9 +227,11 @@ this schema):
 - `auth_states`: pending OAuth round-trips (state, PKCE verifier,
   nonce, provider, 10 minute expiry, optional `link_user_id` marking a
   link flow). Swept on every insert; no background job.
-- `signing_keys`: kid -> base64url Ed25519 public key, `retired_at`
-  NULL while the key should appear in the JWKS. Every replica registers
-  its kid at boot (kid is derived from the key, so this is idempotent).
+- `signing_keys`: kid -> JWS `alg` and base64url public key,
+  `retired_at` NULL while the key should appear in the JWKS. Every
+  replica registers its kid at boot (kid is derived from the key, so
+  this is idempotent). Only `ML-DSA-44` rows are served or counted; a
+  row of any other algorithm is inert.
 
 Migrations are golang-migrate SQL files embedded in the binary
 (`services/auth/migrations`, currently `000001_init`,

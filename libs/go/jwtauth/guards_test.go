@@ -1,7 +1,7 @@
 package jwtauth_test
 
 import (
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -31,7 +31,7 @@ func (r *recordEW) ew(w http.ResponseWriter, _ *http.Request, status int, code, 
 // guard tests exercise the same Middleware-then-FromContext path a real guard call sits behind.
 type guardEnv struct {
 	v    *jwtauth.Validator
-	priv ed25519.PrivateKey
+	priv *mldsa.PrivateKey
 	kid  string
 }
 

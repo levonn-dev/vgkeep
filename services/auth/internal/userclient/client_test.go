@@ -35,8 +35,8 @@ func newMinter(t *testing.T) *token.Minter {
 func newStubUserService(t *testing.T, m *token.Minter, status int, body any) *httptest.Server {
 	t.Helper()
 	jwks, _ := json.Marshal(map[string]any{"keys": []map[string]string{{
-		"kty": "OKP", "crv": "Ed25519", "kid": m.Kid(),
-		"x": base64.RawURLEncoding.EncodeToString(m.PublicKey()),
+		"kty": "AKP", "alg": jwtauth.AlgMLDSA44, "kid": m.Kid(),
+		"pub": base64.RawURLEncoding.EncodeToString(m.PublicKey().Bytes()),
 	}}})
 	jwksSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(jwks)

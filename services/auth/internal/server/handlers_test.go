@@ -73,8 +73,8 @@ type stubUsersServer struct {
 func newJWKSValidator(t *testing.T, m *token.Minter) *jwtauth.Validator {
 	t.Helper()
 	jwks, _ := json.Marshal(map[string]any{"keys": []map[string]string{{
-		"kty": "OKP", "crv": "Ed25519", "kid": m.Kid(),
-		"x": base64.RawURLEncoding.EncodeToString(m.PublicKey()),
+		"kty": "AKP", "alg": jwtauth.AlgMLDSA44, "kid": m.Kid(),
+		"pub": base64.RawURLEncoding.EncodeToString(m.PublicKey().Bytes()),
 	}}})
 	jwksSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(jwks)
@@ -309,7 +309,7 @@ func newEnv(t *testing.T, devEnabled bool) *env {
 	}
 	st := store.New(pool)
 	// The service registers its signing key at boot; the harness mirrors it.
-	if err := st.RegisterSigningKey(context.Background(), m.Kid(), m.PublicKey()); err != nil {
+	if err := st.RegisterSigningKey(context.Background(), m.Kid(), jwtauth.AlgMLDSA44, m.PublicKey().Bytes()); err != nil {
 		t.Fatal(err)
 	}
 	fu := newStubUsersServer(t, m)
@@ -413,7 +413,7 @@ func accessClaims(t *testing.T, e *env, raw string) jwt.MapClaims {
 	mc := jwt.MapClaims{}
 	if _, err := jwt.ParseWithClaims(raw, mc, func(*jwt.Token) (any, error) {
 		return e.minter.PublicKey(), nil
-	}, jwt.WithValidMethods([]string{"EdDSA"})); err != nil {
+	}, jwt.WithValidMethods([]string{jwtauth.AlgMLDSA44})); err != nil {
 		t.Fatalf("access token invalid: %v", err)
 	}
 	return mc
@@ -908,6 +908,11 @@ func TestDevLink_SameUserIsIdempotent(t *testing.T) {
 
 func TestJwks_ServesRegisteredKey(t *testing.T) {
 	e := newEnv(t, false)
+	ctx := context.Background()
+	// A key of an algorithm this build does not sign with stays out of the document.
+	if err := store.New(e.pool).RegisterSigningKey(ctx, "ed25519-kid", "EdDSA", make([]byte, 32)); err != nil {
+		t.Fatal(err)
+	}
 	resp, err := http.Get(e.srv.URL + "/.well-known/jwks.json")
 	if err != nil {
 		t.Fatal(err)
@@ -918,19 +923,29 @@ func TestJwks_ServesRegisteredKey(t *testing.T) {
 	}
 	doc := decode[struct {
 		Keys []struct {
-			Kty, Crv, Kid, X string
+			Kty, Alg, Kid, Pub string
 		} `json:"keys"`
 	}](t, resp)
 	if len(doc.Keys) != 1 {
 		t.Fatalf("keys = %+v", doc.Keys)
 	}
 	k := doc.Keys[0]
-	if k.Kty != "OKP" || k.Crv != "Ed25519" || k.Kid != e.minter.Kid() {
+	if k.Kty != "AKP" || k.Alg != "ML-DSA-44" || k.Kid != e.minter.Kid() {
 		t.Fatalf("key = %+v", k)
 	}
-	raw, err := base64.RawURLEncoding.DecodeString(k.X)
-	if err != nil || len(raw) != 32 {
-		t.Fatalf("x not a raw Ed25519 key: %v (%d bytes)", err, len(raw))
+	raw, err := base64.RawURLEncoding.DecodeString(k.Pub)
+	if err != nil || len(raw) != 1312 {
+		t.Fatalf("pub not a raw ML-DSA-44 key: %v (%d bytes)", err, len(raw))
+	}
+
+	// The document is what every service's validator consumes: a minted token verifies against it.
+	tok, err := e.minter.Mint("user-1", []string{"user"}, "jti-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := jwtauth.NewValidator(e.srv.URL+"/.well-known/jwks.json", "vgkeep-auth", "vgkeep")
+	if _, err := v.Validate(ctx, tok); err != nil {
+		t.Fatalf("minted token does not verify against the served JWKS: %v", err)
 	}
 }
 
@@ -1269,7 +1284,7 @@ type stubStore struct {
 	peekSession         func(ctx context.Context, tokenHash string) (store.Session, error)
 	rotate              func(ctx context.Context, presentedHash, newHash, newAccessJTI string, jtiWindow time.Duration) (store.RotateResult, error)
 	revokeFamilyByToken func(ctx context.Context, tokenHash string) error
-	activeSigningKeys   func(ctx context.Context) ([]store.SigningKey, error)
+	activeSigningKeys   func(ctx context.Context, alg string) ([]store.SigningKey, error)
 
 	// Observed side effects, for the genuine-guard assertions.
 	rotateCalls int
@@ -1366,11 +1381,11 @@ func (s *stubStore) RevokeFamilyByToken(ctx context.Context, tokenHash string) e
 	return s.revokeFamilyByToken(ctx, tokenHash)
 }
 
-func (s *stubStore) ActiveSigningKeys(ctx context.Context) ([]store.SigningKey, error) {
+func (s *stubStore) ActiveSigningKeys(ctx context.Context, alg string) ([]store.SigningKey, error) {
 	if s.activeSigningKeys == nil {
 		panic("unexpected ActiveSigningKeys")
 	}
-	return s.activeSigningKeys(ctx)
+	return s.activeSigningKeys(ctx, alg)
 }
 
 // stubMinter implements server.Minter; token is what Mint returns, mintErr makes it fail.
@@ -2461,7 +2476,7 @@ func TestUnitRevoke_UnknownTokenIsIdempotent(t *testing.T) {
 // --- GetJwks ---
 
 func TestUnitGetJwks_StoreError(t *testing.T) {
-	st := &stubStore{activeSigningKeys: func(context.Context) ([]store.SigningKey, error) {
+	st := &stubStore{activeSigningKeys: func(context.Context, string) ([]store.SigningKey, error) {
 		return nil, errStub
 	}}
 	h := newUnit(st, unitMinter(), &stubUserService{}, nil, &stubVerifier{}, false)
@@ -2471,7 +2486,9 @@ func TestUnitGetJwks_StoreError(t *testing.T) {
 }
 
 func TestUnitGetJwks_Success(t *testing.T) {
-	st := &stubStore{activeSigningKeys: func(context.Context) ([]store.SigningKey, error) {
+	var askedAlg string
+	st := &stubStore{activeSigningKeys: func(_ context.Context, alg string) ([]store.SigningKey, error) {
+		askedAlg = alg
 		return []store.SigningKey{
 			{Kid: "kid-old", PublicKeyB64: "AAAAoldkey"},
 			{Kid: "kid-new", PublicKeyB64: "AAAAnewkey"},
@@ -2490,13 +2507,16 @@ func TestUnitGetJwks_Success(t *testing.T) {
 	if len(doc.Keys) != 2 {
 		t.Fatalf("keys = %+v", doc.Keys)
 	}
-	// Every key is an Ed25519 OKP key whose x is the stored public key, in store order.
-	for i, want := range []struct{ kid, x string }{
+	if askedAlg != "ML-DSA-44" {
+		t.Fatalf("store asked for alg %q, want ML-DSA-44", askedAlg)
+	}
+	// Every key is an ML-DSA-44 AKP key whose pub is the stored public key, in store order.
+	for i, want := range []struct{ kid, pub string }{
 		{"kid-old", "AAAAoldkey"}, {"kid-new", "AAAAnewkey"},
 	} {
 		k := doc.Keys[i]
-		if k.Kty != "OKP" || k.Crv != "Ed25519" || k.Kid != want.kid || k.X != want.x {
-			t.Fatalf("key[%d] = %+v, want kid=%q x=%q", i, k, want.kid, want.x)
+		if k.Kty != "AKP" || k.Alg != "ML-DSA-44" || k.Kid != want.kid || k.Pub != want.pub {
+			t.Fatalf("key[%d] = %+v, want kid=%q pub=%q", i, k, want.kid, want.pub)
 		}
 	}
 }

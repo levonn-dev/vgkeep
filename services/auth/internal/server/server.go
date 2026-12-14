@@ -38,7 +38,7 @@ type Store interface {
 	PeekSession(ctx context.Context, tokenHash string) (store.Session, error)
 	Rotate(ctx context.Context, presentedHash, newHash, newAccessJTI string, jtiWindow time.Duration) (store.RotateResult, error)
 	RevokeFamilyByToken(ctx context.Context, tokenHash string) error
-	ActiveSigningKeys(ctx context.Context) ([]store.SigningKey, error)
+	ActiveSigningKeys(ctx context.Context, alg string) ([]store.SigningKey, error)
 }
 
 // Minter is the *token.Minter surface handlers invoke (sign + TTL). PublicKey()/Kid()
@@ -134,7 +134,7 @@ func New(st Store, m Minter, users UserService, providers map[string]oidc.Provid
 func (h *Handlers) observeSigningKeys(ctx context.Context, o metric.Observer) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	keys, err := h.store.ActiveSigningKeys(ctx)
+	keys, err := h.store.ActiveSigningKeys(ctx, jwtauth.AlgMLDSA44)
 	if err != nil {
 		return err
 	}

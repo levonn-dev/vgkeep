@@ -19,7 +19,7 @@ import (
 	"github.com/levonn-dev/vgkeep/services/social/internal/server"
 )
 
-// authEnv is an in-process token mint + JWKS: real Ed25519 signatures
+// authEnv is an in-process token mint + JWKS: real ML-DSA-44 signatures
 // through the real jwtauth middleware, no auth service needed.
 type authEnv struct {
 	v   *jwtauth.Validator

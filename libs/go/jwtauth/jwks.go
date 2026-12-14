@@ -1,11 +1,11 @@
-// Package jwtauth validates vgkeep access JWTs (Ed25519, kid-aware
+// Package jwtauth validates vgkeep access JWTs (ML-DSA-44, kid-aware
 // JWKS) and provides auth/role middleware. It never mints tokens;
 // that is the auth service's job.
 package jwtauth
 
 import (
 	"context"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -17,9 +17,9 @@ import (
 type jwksDoc struct {
 	Keys []struct {
 		Kty string `json:"kty"`
-		Crv string `json:"crv"`
+		Alg string `json:"alg"`
 		Kid string `json:"kid"`
-		X   string `json:"x"`
+		Pub string `json:"pub"`
 	} `json:"keys"`
 }
 
@@ -29,7 +29,7 @@ type keyCache struct {
 	minRefetch time.Duration
 
 	mu        sync.Mutex
-	keys      map[string]ed25519.PublicKey
+	keys      map[string]*mldsa.PublicKey
 	lastFetch time.Time
 }
 
@@ -38,14 +38,14 @@ func newKeyCache(url string, minRefetch time.Duration) *keyCache {
 		url:        url,
 		hc:         &http.Client{Timeout: 5 * time.Second},
 		minRefetch: minRefetch,
-		keys:       map[string]ed25519.PublicKey{},
+		keys:       map[string]*mldsa.PublicKey{},
 	}
 }
 
 // get returns the key for kid, refetching the JWKS at most once per minRefetch window when kid
 // is unknown (covers rotation without flooding auth with bad kids). The fetch happens under
 // the mutex deliberately: concurrent validations serialize behind one upstream call (anti-stampede).
-func (c *keyCache) get(ctx context.Context, kid string) (ed25519.PublicKey, error) {
+func (c *keyCache) get(ctx context.Context, kid string) (*mldsa.PublicKey, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if k, ok := c.keys[kid]; ok {
@@ -82,16 +82,21 @@ func (c *keyCache) fetchLocked(ctx context.Context) error {
 	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
 		return fmt.Errorf("jwtauth: decode jwks: %w", err)
 	}
-	keys := map[string]ed25519.PublicKey{}
+	keys := map[string]*mldsa.PublicKey{}
 	for _, k := range doc.Keys {
-		if k.Kty != "OKP" || k.Crv != "Ed25519" {
+		// Entries this build cannot verify are skipped one by one, never fatal to the set.
+		if k.Kty != "AKP" || k.Alg != AlgMLDSA44 {
 			continue
 		}
-		raw, err := base64.RawURLEncoding.DecodeString(k.X)
-		if err != nil || len(raw) != ed25519.PublicKeySize {
+		raw, err := base64.RawURLEncoding.DecodeString(k.Pub)
+		if err != nil {
 			continue
 		}
-		keys[k.Kid] = raw
+		pub, err := mldsa.NewPublicKey(mldsa.MLDSA44(), raw)
+		if err != nil {
+			continue
+		}
+		keys[k.Kid] = pub
 	}
 	c.keys = keys
 	c.lastFetch = time.Now()

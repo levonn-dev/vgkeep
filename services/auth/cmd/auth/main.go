@@ -61,7 +61,7 @@ func run() error {
 	st := store.New(pool)
 	// Idempotent: the kid is derived from the key, so every replica
 	// registers the same row and the JWKS serves it.
-	if err := st.RegisterSigningKey(ctx, minter.Kid(), minter.PublicKey()); err != nil {
+	if err := st.RegisterSigningKey(ctx, minter.Kid(), jwtauth.AlgMLDSA44, minter.PublicKey().Bytes()); err != nil {
 		return err
 	}
 

@@ -1,11 +1,10 @@
 // Package jwtauthtest mints real, validator-accepted vgkeep access tokens for tests: an
-// in-process Ed25519 key and JWKS server stand in for the auth service, so a suite can drive
+// in-process ML-DSA-44 key and JWKS server stand in for the auth service, so a suite can drive
 // its real jwtauth middleware without one running.
 package jwtauthtest
 
 import (
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -29,7 +28,7 @@ const (
 // kid identifies Env's one signing key in the JWKS document; any fixed string works.
 const kid = "test-key"
 
-// Env is an in-process JWKS server plus the Ed25519 key it serves: real signatures, verified
+// Env is an in-process JWKS server plus the ML-DSA-44 key it serves: real signatures, verified
 // through the real jwtauth.Validator, no auth service required. Cheap to build, so a fresh Env
 // per test is the norm.
 type Env struct {
@@ -37,21 +36,21 @@ type Env struct {
 	// middleware, or call Validate directly.
 	Validator *jwtauth.Validator
 
-	priv ed25519.PrivateKey
+	priv *mldsa.PrivateKey
 }
 
-// NewEnv generates an Ed25519 key, serves its public half as a JWKS document from an httptest
+// NewEnv generates an ML-DSA-44 key, serves its public half as a JWKS document from an httptest
 // server for the life of t, and returns an Env whose Validator accepts Token/ServiceToken output.
 func NewEnv(t *testing.T) *Env {
 	t.Helper()
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := mldsa.GenerateKey(mldsa.MLDSA44())
 	if err != nil {
 		t.Fatal(err)
 	}
 	jwks, err := json.Marshal(map[string]any{
 		"keys": []map[string]string{{
-			"kty": "OKP", "crv": "Ed25519", "kid": kid,
-			"x": base64.RawURLEncoding.EncodeToString(pub),
+			"kty": "AKP", "alg": jwtauth.AlgMLDSA44, "kid": kid,
+			"pub": base64.RawURLEncoding.EncodeToString(priv.PublicKey().Bytes()),
 		}},
 	})
 	if err != nil {
@@ -94,7 +93,7 @@ func (e *Env) ServiceToken(t *testing.T, sub string) string {
 
 func (e *Env) sign(t *testing.T, claims jwt.MapClaims) string {
 	t.Helper()
-	tok := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims)
+	tok := jwt.NewWithClaims(jwtauth.SigningMethodMLDSA44, claims)
 	tok.Header["kid"] = kid
 	s, err := tok.SignedString(e.priv)
 	if err != nil {

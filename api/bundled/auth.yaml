@@ -279,7 +279,7 @@ paths:
   /.well-known/jwks.json:
     get:
       operationId: getJwks
-      summary: Public signing keys (Ed25519) for access-JWT verification
+      summary: Public signing keys (ML-DSA-44) for access-JWT verification
       responses:
         '200':
           description: JWKS document
@@ -487,7 +487,7 @@ components:
       properties:
         access_token:
           type: string
-          description: Ed25519 JWT, ~5 min TTL
+          description: ML-DSA-44 JWT, ~5 min TTL
         token_type:
           type: string
           description: Always Bearer
@@ -521,22 +521,22 @@ components:
             $ref: '#/components/schemas/Jwk'
     Jwk:
       type: object
-      description: OKP key (RFC 8037). use and alg are omitted; every key here is an Ed25519 signing key.
+      description: AKP key (RFC 9964). use is omitted; every key here is an ML-DSA-44 signing key.
       required:
         - kty
-        - crv
+        - alg
         - kid
-        - x
+        - pub
       properties:
         kty:
           type: string
-        crv:
+        alg:
           type: string
         kid:
           type: string
-        x:
+        pub:
           type: string
-          description: base64url raw Ed25519 public key
+          description: base64url raw ML-DSA-44 public key
     Providers:
       type: object
       required:

@@ -15,7 +15,7 @@ type Config struct {
 	HTTPAddr    string `env:"HTTP_ADDR"                     envDefault:":8080"`
 	DatabaseURL string `env:"DATABASE_URL,required,notEmpty"`
 
-	JWTSigningKey   string        `env:"JWT_SIGNING_KEY,required,notEmpty"` // base64 (std) 32-byte Ed25519 seed
+	JWTSigningKey   string        `env:"JWT_SIGNING_KEY,required,notEmpty"` // base64 (std) 32-byte ML-DSA-44 seed
 	JWTIssuer       string        `env:"JWT_ISSUER"           envDefault:"vgkeep-auth"`
 	JWTAudience     string        `env:"JWT_AUDIENCE"         envDefault:"vgkeep"`
 	AccessTokenTTL  time.Duration `env:"ACCESS_TOKEN_TTL"     envDefault:"5m"`

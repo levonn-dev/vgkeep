@@ -4,7 +4,7 @@
 
 The auth service is the OIDC relying party and the only token issuer in vgkeep. It owns the
 authorization-code + PKCE dance against Google and Twitch (plus a fixture-only dev provider), the binding of provider
-identities to accounts, and every token the platform mints. That last part is all of it: Ed25519 access JWTs
+identities to accounts, and every token the platform mints. That last part is all of it: ML-DSA-44 access JWTs
 (`iss vgkeep-auth`, `aud vgkeep`, 5 minute default TTL, a `roles` claim), opaque rotating refresh tokens (handed out
 once, stored only as hex SHA-256), and 900 second `token_use=service` JWTs for machine callers. Nothing else in the
 system signs a token; every service trusts this one JWKS.
@@ -47,8 +47,8 @@ issued can name):
 - `DELETE /identities/{identityId}` unlinks one login.
 - `DELETE /users/{userId}/auth` is the account-deletion purge leg; self only, even for admins.
 
-Shared platform: `GET /.well-known/jwks.json` serves every non-retired Ed25519 key as RFC 8037 OKP entries
-(`kty OKP`, `crv Ed25519`, `x` the base64url raw public key).
+Shared platform: `GET /.well-known/jwks.json` serves every non-retired ML-DSA-44 key as RFC 9964 AKP entries
+(`kty AKP`, `alg ML-DSA-44`, `pub` the base64url raw public key).
 
 Internal: `POST /internal/service-token`, gated by `X-Internal-Token` compared in constant time per candidate against
 a one-or-two-entry accept set (two during a secret rotation). The body's `service` enum is
@@ -237,7 +237,8 @@ erDiagram
     }
     signing_keys {
         text kid PK "first 16 hex chars of SHA-256 of the public key"
-        text public_key "base64url raw Ed25519; served verbatim as the JWKS x"
+        text alg "JWS algorithm of the key; only ML-DSA-44 rows are served"
+        text public_key "base64url raw key; served verbatim as the JWKS pub"
         timestamptz created_at
         timestamptz retired_at "NULL while the key appears in the JWKS"
     }
@@ -277,7 +278,7 @@ The schema history, embedded in the binary: `000001_init`, `000002_identity_link
   specval request validation over the httpkit router, with binding errors rewritten to problem+json; `locale.go`
   holds the `bestLanguageTag` Accept-Language pick.
 - `internal/store`: every SQL statement in the service; no other package touches the schema.
-- `internal/token`: Ed25519 JWT minting (`Mint`, `MintService`, `ServiceToken`) and opaque refresh-token
+- `internal/token`: ML-DSA-44 JWT minting (`Mint`, `MintService`, `ServiceToken`) and opaque refresh-token
   generate/hash (`refresh.go`). `KidFor` is the first 16 hex chars of the public key's SHA-256, which is what makes
   boot registration idempotent across replicas.
 - `internal/oidc`: the `Provider` interface and a generic relying party `RP`: lazy discovery with an issuer-mismatch
@@ -297,25 +298,25 @@ The schema history, embedded in the binary: `000001_init`, `000002_identity_link
 
 Everything is environment variables, declared in `internal/config/config.go`:
 
-| Env var                                     | Default                                       | Meaning                                                                             |
-| ------------------------------------------- | --------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `HTTP_ADDR`                                 | `:8080`                                       | listen address                                                                      |
-| `DATABASE_URL`                              | required                                      | auth-pg connection string                                                           |
-| `JWT_SIGNING_KEY`                           | required                                      | base64 (std) 32-byte Ed25519 seed                                                   |
-| `JWT_ISSUER`                                | `vgkeep-auth`                                 | `iss` on every minted JWT                                                           |
-| `JWT_AUDIENCE`                              | `vgkeep`                                      | `aud` on every minted JWT                                                           |
-| `ACCESS_TOKEN_TTL`                          | `5m`                                          | access JWT lifetime                                                                 |
-| `REFRESH_TOKEN_TTL`                         | `720h`                                        | absolute session lifetime (family expiry)                                           |
-| `USER_SERVICE_URL`                          | required                                      | user service base URL (`Upsert`, `Get`)                                             |
-| `INTERNAL_SERVICE_SECRETS`                  | required                                      | CSV accept set for `POST /internal/service-token`; one entry, or two mid-rotation   |
-| `JWKS_URL`                                  | `http://localhost:8080/.well-known/jwks.json` | where the self-service Bearer verifier reads keys: the pod's own JWKS               |
-| `OAUTH_REDIRECT_URL`                        | empty                                         | public callback URL registered with real providers                                  |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | empty                                         | Google credential pair                                                              |
-| `GOOGLE_ISSUER_URL`                         | `https://accounts.google.com`                 | Google discovery issuer                                                             |
-| `TWITCH_CLIENT_ID` / `TWITCH_CLIENT_SECRET` | empty                                         | Twitch credential pair                                                              |
-| `TWITCH_ISSUER_URL`                         | `https://id.twitch.tv/oauth2`                 | Twitch discovery issuer                                                             |
-| `DEV_PROVIDER_ENABLED`                      | `false`                                       | fixture-only dev provider gate (chart default `true`; production values set false)  |
-| `SERVICE_VERSION`                           | `dev`                                         | stamped on telemetry as `service.version`                                           |
+| Env var                                     | Default                                       | Meaning                                                                            |
+| ------------------------------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `HTTP_ADDR`                                 | `:8080`                                       | listen address                                                                     |
+| `DATABASE_URL`                              | required                                      | auth-pg connection string                                                          |
+| `JWT_SIGNING_KEY`                           | required                                      | base64 (std) 32-byte ML-DSA-44 seed                                                |
+| `JWT_ISSUER`                                | `vgkeep-auth`                                 | `iss` on every minted JWT                                                          |
+| `JWT_AUDIENCE`                              | `vgkeep`                                      | `aud` on every minted JWT                                                          |
+| `ACCESS_TOKEN_TTL`                          | `5m`                                          | access JWT lifetime                                                                |
+| `REFRESH_TOKEN_TTL`                         | `720h`                                        | absolute session lifetime (family expiry)                                          |
+| `USER_SERVICE_URL`                          | required                                      | user service base URL (`Upsert`, `Get`)                                            |
+| `INTERNAL_SERVICE_SECRETS`                  | required                                      | CSV accept set for `POST /internal/service-token`; one entry, or two mid-rotation  |
+| `JWKS_URL`                                  | `http://localhost:8080/.well-known/jwks.json` | where the self-service Bearer verifier reads keys: the pod's own JWKS              |
+| `OAUTH_REDIRECT_URL`                        | empty                                         | public callback URL registered with real providers                                 |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | empty                                         | Google credential pair                                                             |
+| `GOOGLE_ISSUER_URL`                         | `https://accounts.google.com`                 | Google discovery issuer                                                            |
+| `TWITCH_CLIENT_ID` / `TWITCH_CLIENT_SECRET` | empty                                         | Twitch credential pair                                                             |
+| `TWITCH_ISSUER_URL`                         | `https://id.twitch.tv/oauth2`                 | Twitch discovery issuer                                                            |
+| `DEV_PROVIDER_ENABLED`                      | `false`                                       | fixture-only dev provider gate (chart default `true`; production values set false) |
+| `SERVICE_VERSION`                           | `dev`                                         | stamped on telemetry as `service.version`                                          |
 
 Cross-field rules enforced at `Load`: a login provider is enabled only when BOTH halves of its credential pair are
 non-empty; `OAUTH_REDIRECT_URL` becomes required the moment any real provider is enabled; `INTERNAL_SERVICE_SECRETS`

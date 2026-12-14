@@ -249,7 +249,7 @@ paths:
   /.well-known/jwks.json:
     get:
       operationId: getJwks
-      summary: Public signing keys (Ed25519) for access-JWT verification
+      summary: Public signing keys (ML-DSA-44) for access-JWT verification
       responses:
         default: { $ref: "#/components/responses/InternalError" }
         "200":
@@ -403,7 +403,7 @@ components:
       type: object
       required: [access_token, token_type, expires_in, refresh_token, refresh_expires_in]
       properties:
-        access_token: { type: string, description: "Ed25519 JWT, ~5 min TTL" }
+        access_token: { type: string, description: "ML-DSA-44 JWT, ~5 min TTL" }
         token_type: { type: string, description: "Always Bearer" }
         expires_in: { type: integer, format: int64, description: "Access token lifetime, seconds" }
         refresh_token: { type: string, description: "Opaque, single-use; rotated on every refresh" }
@@ -425,13 +425,13 @@ components:
           items: { $ref: "#/components/schemas/Jwk" }
     Jwk:
       type: object
-      description: "OKP key (RFC 8037). use and alg are omitted; every key here is an Ed25519 signing key."
-      required: [kty, crv, kid, x]
+      description: "AKP key (RFC 9964). use is omitted; every key here is an ML-DSA-44 signing key."
+      required: [kty, alg, kid, pub]
       properties:
         kty: { type: string }
-        crv: { type: string }
+        alg: { type: string }
         kid: { type: string }
-        x: { type: string, description: "base64url raw Ed25519 public key" }
+        pub: { type: string, description: "base64url raw ML-DSA-44 public key" }
     Providers:
       $ref: './common.yaml#/components/schemas/Providers'
     Identity:

@@ -18,7 +18,7 @@ import (
 	"github.com/levonn-dev/vgkeep/services/collection/internal/server"
 )
 
-// authEnv is an in-process token mint + JWKS: real Ed25519 signatures through
+// authEnv is an in-process token mint + JWKS: real ML-DSA-44 signatures through
 // the real jwtauth middleware, no auth service needed. nil-roles-means-"user"
 // is local policy; jwtauthtest.Env.Token itself leaves roles exactly as passed.
 type authEnv struct {

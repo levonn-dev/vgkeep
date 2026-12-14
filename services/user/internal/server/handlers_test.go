@@ -444,7 +444,7 @@ func TestDeleteUser_SelfOnlyIdempotent(t *testing.T) {
 
 // ---- Fast unit layer (no Docker, runs under -short) ----
 //
-// jwtauth's context key is unexported, so each test mints a real Ed25519
+// jwtauth's context key is unexported, so each test mints a real ML-DSA-44
 // token via newAuthEnv/authEnv.token rather than injecting claims directly;
 // the store is the only stubbed collaborator. Each test asserts exact
 // status AND problem code, not just status, so regressions can't hide.

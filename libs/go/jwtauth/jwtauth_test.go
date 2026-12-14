@@ -2,6 +2,7 @@ package jwtauth_test
 
 import (
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -20,24 +21,28 @@ const (
 	testAudience = "vgkeep"
 )
 
-func genKey(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey) {
+func genKey(t *testing.T) (*mldsa.PublicKey, *mldsa.PrivateKey) {
 	t.Helper()
-	pub, priv, err := ed25519.GenerateKey(nil)
+	priv, err := mldsa.GenerateKey(mldsa.MLDSA44())
 	if err != nil {
 		t.Fatal(err)
 	}
-	return pub, priv
+	return priv.PublicKey(), priv
 }
 
-func jwksJSON(kid string, pub ed25519.PublicKey) []byte {
-	b, _ := json.Marshal(map[string]any{"keys": []map[string]string{{
-		"kty": "OKP", "crv": "Ed25519", "kid": kid,
-		"x": base64.RawURLEncoding.EncodeToString(pub),
-	}}})
+func jwk(kid string, pub *mldsa.PublicKey) map[string]string {
+	return map[string]string{
+		"kty": "AKP", "alg": "ML-DSA-44", "kid": kid,
+		"pub": base64.RawURLEncoding.EncodeToString(pub.Bytes()),
+	}
+}
+
+func jwksJSON(kid string, pub *mldsa.PublicKey) []byte {
+	b, _ := json.Marshal(map[string]any{"keys": []map[string]string{jwk(kid, pub)}})
 	return b
 }
 
-func mint(t *testing.T, kid string, priv ed25519.PrivateKey, mutate func(jwt.MapClaims)) string {
+func mint(t *testing.T, kid string, priv *mldsa.PrivateKey, mutate func(jwt.MapClaims)) string {
 	t.Helper()
 	claims := jwt.MapClaims{
 		"sub": "user-1", "iss": testIssuer, "aud": testAudience,
@@ -47,7 +52,7 @@ func mint(t *testing.T, kid string, priv ed25519.PrivateKey, mutate func(jwt.Map
 	if mutate != nil {
 		mutate(claims)
 	}
-	tok := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims)
+	tok := jwt.NewWithClaims(jwtauth.SigningMethodMLDSA44, claims)
 	tok.Header["kid"] = kid
 	s, err := tok.SignedString(priv)
 	if err != nil {
@@ -168,7 +173,7 @@ func TestValidate_RejectsAlgConfusion(t *testing.T) {
 
 	hs := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	hs.Header["kid"] = "k1"
-	hsTok, err := hs.SignedString([]byte(pub)) // public-key bytes as HMAC secret
+	hsTok, err := hs.SignedString(pub.Bytes()) // public-key bytes as HMAC secret
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +238,7 @@ func TestValidate_MalformedJWKS(t *testing.T) {
 		"non-200":      func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) },
 		"invalid json": func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("{nope")) },
 		"bad entries": func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte(`{"keys":[{"kty":"RSA","kid":"k1"},{"kty":"OKP","crv":"Ed25519","kid":"k1","x":"!!!"}]}`))
+			_, _ = w.Write([]byte(`{"keys":[{"kty":"RSA","kid":"k1"},{"kty":"AKP","alg":"ML-DSA-44","kid":"k1","pub":"!!!"}]}`))
 		},
 	}
 	_, priv := genKey(t)
@@ -244,5 +249,67 @@ func TestValidate_MalformedJWKS(t *testing.T) {
 			t.Fatalf("%s: want clean error", name)
 		}
 		srv.Close()
+	}
+}
+
+// TestValidate_RejectsEdDSA pins that an Ed25519-signed token fails even when the JWKS
+// publishes its key: only ML-DSA-44 verifies.
+func TestValidate_RejectsEdDSA(t *testing.T) {
+	edPub, edPriv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		b, _ := json.Marshal(map[string]any{"keys": []map[string]string{{
+			"kty": "OKP", "crv": "Ed25519", "kid": "k1",
+			"x": base64.RawURLEncoding.EncodeToString(edPub),
+		}}})
+		_, _ = w.Write(b)
+	}))
+	defer srv.Close()
+	v := jwtauth.NewValidator(srv.URL, testIssuer, testAudience)
+
+	tok := jwt.NewWithClaims(jwt.SigningMethodEdDSA, jwt.MapClaims{
+		"sub": "user-1", "iss": testIssuer, "aud": testAudience,
+		"exp": time.Now().Add(5 * time.Minute).Unix(),
+	})
+	tok.Header["kid"] = "k1"
+	raw, err := tok.SignedString(edPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.Validate(t.Context(), raw); err == nil {
+		t.Fatal("EdDSA token must be rejected")
+	}
+}
+
+// TestValidate_SkipsUnusableKeys pins that key types and parameter sets this build does not
+// verify are ignored entry by entry, so one such key never hides the usable ones.
+func TestValidate_SkipsUnusableKeys(t *testing.T) {
+	pub, priv := genKey(t)
+	priv65, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		b, _ := json.Marshal(map[string]any{"keys": []map[string]string{
+			{"kty": "OKP", "crv": "Ed25519", "kid": "ed", "x": base64.RawURLEncoding.EncodeToString(make([]byte, 32))},
+			{"kty": "FUTURE", "alg": "X-NEW", "kid": "future"},
+			{"kty": "AKP", "alg": "ML-DSA-65", "kid": "k65", "pub": base64.RawURLEncoding.EncodeToString(priv65.PublicKey().Bytes())},
+			{"kty": "AKP", "alg": "ML-DSA-44", "kid": "short", "pub": base64.RawURLEncoding.EncodeToString([]byte("short"))},
+			jwk("good", pub),
+		}})
+		_, _ = w.Write(b)
+	}))
+	defer srv.Close()
+	v := jwtauth.NewValidatorWithRefetchInterval(srv.URL, testIssuer, testAudience, 0)
+
+	if _, err := v.Validate(t.Context(), mint(t, "good", priv, nil)); err != nil {
+		t.Fatalf("usable key hidden by unusable entries: %v", err)
+	}
+	for _, kid := range []string{"ed", "future", "k65", "short"} {
+		if _, err := v.Validate(t.Context(), mint(t, kid, priv, nil)); err == nil {
+			t.Fatalf("kid %q must not resolve to a key", kid)
+		}
 	}
 }

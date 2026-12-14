@@ -4,7 +4,6 @@ package store
 
 import (
 	"context"
-	"crypto/ed25519"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -40,12 +39,12 @@ type Store struct{ pool *pgxpool.Pool }
 
 func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 
-// RegisterSigningKey records a verification key for the JWKS; kids derive deterministically from the key, so re-registration on boot is a no-op.
-func (s *Store) RegisterSigningKey(ctx context.Context, kid string, pub ed25519.PublicKey) error {
+// RegisterSigningKey records a verification key and its JWS alg for the JWKS; kids derive deterministically from the key, so re-registration on boot is a no-op.
+func (s *Store) RegisterSigningKey(ctx context.Context, kid, alg string, pub []byte) error {
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO signing_keys (kid, public_key) VALUES ($1, $2)
+		INSERT INTO signing_keys (kid, alg, public_key) VALUES ($1, $2, $3)
 		ON CONFLICT (kid) DO NOTHING`,
-		kid, base64.RawURLEncoding.EncodeToString(pub))
+		kid, alg, base64.RawURLEncoding.EncodeToString(pub))
 	if err != nil {
 		return fmt.Errorf("store: register signing key: %w", err)
 	}
@@ -54,14 +53,14 @@ func (s *Store) RegisterSigningKey(ctx context.Context, kid string, pub ed25519.
 
 type SigningKey struct {
 	Kid          string
-	PublicKeyB64 string // base64url raw key, served verbatim as the JWKS x field
+	PublicKeyB64 string // base64url raw key, served verbatim as the JWKS pub field
 }
 
-// ActiveSigningKeys returns every non-retired key, oldest first; a rotated-out key stays until an operator retires it.
-func (s *Store) ActiveSigningKeys(ctx context.Context) ([]SigningKey, error) {
+// ActiveSigningKeys returns every non-retired key of alg, oldest first; a rotated-out key stays until an operator retires it.
+func (s *Store) ActiveSigningKeys(ctx context.Context, alg string) ([]SigningKey, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT kid, public_key FROM signing_keys
-		WHERE retired_at IS NULL ORDER BY created_at`)
+		WHERE retired_at IS NULL AND alg = $1 ORDER BY created_at`, alg)
 	if err != nil {
 		return nil, fmt.Errorf("store: signing keys: %w", err)
 	}

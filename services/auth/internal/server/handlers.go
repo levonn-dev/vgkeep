@@ -13,6 +13,7 @@ import (
 
 	"github.com/levonn-dev/vgkeep/libs/go/contract/common"
 	"github.com/levonn-dev/vgkeep/libs/go/httpkit"
+	"github.com/levonn-dev/vgkeep/libs/go/jwtauth"
 	"github.com/levonn-dev/vgkeep/services/auth/internal/gen/api"
 	"github.com/levonn-dev/vgkeep/services/auth/internal/oidc"
 	"github.com/levonn-dev/vgkeep/services/auth/internal/store"
@@ -502,9 +503,9 @@ func (h *Handlers) RevokeToken(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// GetJwks serves every non-retired key; old keys stay served post-rotation until an operator retires them, so in-flight tokens stay verifiable.
+// GetJwks serves every non-retired ML-DSA-44 key; old keys stay served post-rotation until an operator retires them, so in-flight tokens stay verifiable.
 func (h *Handlers) GetJwks(w http.ResponseWriter, r *http.Request) {
-	keys, err := h.store.ActiveSigningKeys(r.Context())
+	keys, err := h.store.ActiveSigningKeys(r.Context(), jwtauth.AlgMLDSA44)
 	if err != nil {
 		h.logStoreError(r.Context(), "active_signing_keys", err)
 		problem(w, r, http.StatusInternalServerError, "internal", "key lookup failed")
@@ -512,7 +513,7 @@ func (h *Handlers) GetJwks(w http.ResponseWriter, r *http.Request) {
 	}
 	doc := api.Jwks{Keys: make([]api.Jwk, len(keys))}
 	for i, k := range keys {
-		doc.Keys[i] = api.Jwk{Kty: "OKP", Crv: "Ed25519", Kid: k.Kid, X: k.PublicKeyB64}
+		doc.Keys[i] = api.Jwk{Kty: "AKP", Alg: jwtauth.AlgMLDSA44, Kid: k.Kid, Pub: k.PublicKeyB64}
 	}
 	writeJSON(w, http.StatusOK, doc)
 }

@@ -2,7 +2,7 @@ package token_test
 
 import (
 	"bytes"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"encoding/base64"
 	"strings"
 	"testing"
@@ -10,6 +10,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
+	"github.com/levonn-dev/vgkeep/libs/go/jwtauth"
 	"github.com/levonn-dev/vgkeep/services/auth/internal/token"
 )
 
@@ -30,7 +31,7 @@ func parse(t *testing.T, m *token.Minter, raw string) (jwt.MapClaims, map[string
 	mc := jwt.MapClaims{}
 	tok, err := jwt.ParseWithClaims(raw, mc, func(tk *jwt.Token) (any, error) {
 		return m.PublicKey(), nil
-	}, jwt.WithValidMethods([]string{"EdDSA"}))
+	}, jwt.WithValidMethods([]string{jwtauth.AlgMLDSA44}))
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -46,6 +47,9 @@ func TestMint_ClaimsAndHeader(t *testing.T) {
 	mc, header := parse(t, m, raw)
 	if header["kid"] != m.Kid() {
 		t.Fatalf("kid = %v, want %s", header["kid"], m.Kid())
+	}
+	if header["alg"] != "ML-DSA-44" {
+		t.Fatalf("alg = %v, want ML-DSA-44", header["alg"])
 	}
 	if mc["iss"] != "vgkeep-auth" || mc["aud"] != "vgkeep" ||
 		mc["sub"] != "user-123" || mc["jti"] != "jti-1" {
@@ -103,9 +107,10 @@ func TestServiceToken(t *testing.T) {
 	}
 }
 
-func TestPublicKeySize(t *testing.T) {
-	if len(newMinter(t).PublicKey()) != ed25519.PublicKeySize {
-		t.Fatal("unexpected public key size")
+func TestPublicKeyIsMLDSA44(t *testing.T) {
+	pub := newMinter(t).PublicKey()
+	if pub.Parameters() != mldsa.MLDSA44() || len(pub.Bytes()) != mldsa.MLDSA44PublicKeySize {
+		t.Fatalf("public key is %v, %d bytes", pub.Parameters(), len(pub.Bytes()))
 	}
 }
 
@@ -117,7 +122,7 @@ func TestMint_TamperedTokenFailsVerification(t *testing.T) {
 	mc := jwt.MapClaims{}
 	_, err := jwt.ParseWithClaims(tampered, mc, func(tk *jwt.Token) (any, error) {
 		return m.PublicKey(), nil
-	}, jwt.WithValidMethods([]string{"EdDSA"}))
+	}, jwt.WithValidMethods([]string{jwtauth.AlgMLDSA44}))
 	if err == nil {
 		t.Fatal("tampered token verified")
 	}

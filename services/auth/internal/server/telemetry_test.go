@@ -59,7 +59,7 @@ func loginAttrs(provider, flow, outcome string) []attribute.KeyValue {
 }
 
 // signingKeysOK satisfies the gauge callback during counter tests (Collect invokes it whenever a reader is installed).
-func signingKeysOK(context.Context) ([]store.SigningKey, error) {
+func signingKeysOK(context.Context, string) ([]store.SigningKey, error) {
 	return []store.SigningKey{{Kid: "k1"}}, nil
 }
 
@@ -546,7 +546,9 @@ func TestRefreshOutcomeMetric(t *testing.T) {
 func TestSigningKeysGauge(t *testing.T) {
 	reader := metrictest.Install(t)
 	var sawDeadline bool
-	st := &stubStore{activeSigningKeys: func(ctx context.Context) ([]store.SigningKey, error) {
+	var askedAlg string
+	st := &stubStore{activeSigningKeys: func(ctx context.Context, alg string) ([]store.SigningKey, error) {
+		askedAlg = alg
 		if d, ok := ctx.Deadline(); ok && time.Until(d) <= 5*time.Second {
 			sawDeadline = true
 		}
@@ -568,11 +570,14 @@ func TestSigningKeysGauge(t *testing.T) {
 	if !sawDeadline {
 		t.Fatal("signing-keys query must carry a bounded deadline")
 	}
+	if askedAlg != "ML-DSA-44" {
+		t.Fatalf("gauge counted alg %q keys, want the ML-DSA-44 keys the JWKS serves", askedAlg)
+	}
 }
 
 func TestSigningKeysGaugeStoreErrorIsAGap(t *testing.T) {
 	reader := metrictest.Install(t)
-	st := &stubStore{activeSigningKeys: func(context.Context) ([]store.SigningKey, error) {
+	st := &stubStore{activeSigningKeys: func(context.Context, string) ([]store.SigningKey, error) {
 		return nil, errStub
 	}}
 	newUnit(st, unitMinter(), &stubUserService{}, nil, &stubVerifier{}, false)

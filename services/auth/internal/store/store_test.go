@@ -31,28 +31,40 @@ func TestSigningKeys(t *testing.T) {
 	s, pool := newTestStore(t)
 	ctx := context.Background()
 
-	pub := make([]byte, 32)
+	pub := make([]byte, 1312)
 	for i := range pub {
 		pub[i] = byte(i)
 	}
-	if err := s.RegisterSigningKey(ctx, "kid-1", pub); err != nil {
+	if err := s.RegisterSigningKey(ctx, "kid-1", "ML-DSA-44", pub); err != nil {
 		t.Fatal(err)
 	}
 	// Same kid again: idempotent (every replica registers at boot).
-	if err := s.RegisterSigningKey(ctx, "kid-1", pub); err != nil {
+	if err := s.RegisterSigningKey(ctx, "kid-1", "ML-DSA-44", pub); err != nil {
 		t.Fatalf("re-register: %v", err)
 	}
-	keys, err := s.ActiveSigningKeys(ctx)
+	keys, err := s.ActiveSigningKeys(ctx, "ML-DSA-44")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(keys) != 1 || keys[0].Kid != "kid-1" {
 		t.Fatalf("keys = %+v", keys)
 	}
-	// The stored encoding IS the JWKS x field: it must round-trip via base64url, not std base64.
+	// The stored encoding IS the JWKS pub field: it must round-trip via base64url, not std base64.
 	decoded, err := base64.RawURLEncoding.DecodeString(keys[0].PublicKeyB64)
 	if err != nil || !bytes.Equal(decoded, pub) {
 		t.Fatalf("public_key not base64url of the registered key: %q (%v)", keys[0].PublicKeyB64, err)
+	}
+
+	// A key of another algorithm is never returned for this one.
+	if err := s.RegisterSigningKey(ctx, "kid-other", "EdDSA", pub[:32]); err != nil {
+		t.Fatal(err)
+	}
+	keys, err = s.ActiveSigningKeys(ctx, "ML-DSA-44")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 1 || keys[0].Kid != "kid-1" {
+		t.Fatalf("other-algorithm key leaked into the set: %+v", keys)
 	}
 
 	// Retired keys drop out of the JWKS.
@@ -60,7 +72,7 @@ func TestSigningKeys(t *testing.T) {
 		`UPDATE signing_keys SET retired_at = now() WHERE kid = 'kid-1'`); err != nil {
 		t.Fatal(err)
 	}
-	keys, err = s.ActiveSigningKeys(ctx)
+	keys, err = s.ActiveSigningKeys(ctx, "ML-DSA-44")
 	if err != nil {
 		t.Fatal(err)
 	}

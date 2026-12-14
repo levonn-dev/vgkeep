@@ -67,7 +67,7 @@ func (v *Validator) Validate(ctx context.Context, raw string) (Claims, error) {
 		}
 		return v.cache.get(ctx, kid)
 	},
-		jwt.WithValidMethods([]string{"EdDSA"}),
+		jwt.WithValidMethods([]string{AlgMLDSA44}),
 		jwt.WithIssuer(v.issuer),
 		jwt.WithAudience(v.audience),
 		jwt.WithExpirationRequired(),
