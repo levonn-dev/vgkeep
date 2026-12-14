@@ -32,6 +32,10 @@ the pg-ca volume on `postgres.enabled` is the natural next step once a
 real Postgres target exists to test it against.
 
 Valkey moves to ElastiCache running the Valkey engine, per service.
+The bff's instance is the one whose availability users feel: it holds
+each session's access token, so while it is down every signed-in
+request rotates its session through auth, and it wants replicas with
+failover before any other cache does.
 
 Both sit in a VPC with private subnets and per-pair security groups;
 Terraform provisions them.
@@ -99,9 +103,9 @@ webhook is off in dev; production turns it on
 (ingress-controller.webhook.enabled) so malformed routes are rejected
 before they are admitted. The bff NetworkPolicy's gateway admission is
 already pod-scoped (namespace plus an APISIX podSelector), and the gateway
-answers 404 on /healthz and /readyz instead of proxying them; note the
-dev cluster's CNI (kindnet) does not enforce NetworkPolicies, so the
-policies are proven by manifest, not by dev-cluster behavior.
+answers 404 on /healthz and /readyz instead of proxying them. The dev
+cluster's CNI (kindnet) enforces NetworkPolicies, so the same admissions
+hold there: a pod no policy admits cannot reach a service or a datastore.
 
 ## TLS
 
@@ -109,6 +113,38 @@ The self-signed dev ClusterIssuer chain swaps for a real CA (ACM
 Private CA or a Vault issuer). The localhost SANs on the datastore
 certs exist for the metrics sidecars and stay as they are: that
 connection never leaves the pod either way.
+
+## Post-quantum cryptography
+
+What the repo already does, and production keeps: every TLS hop the
+services own negotiates the hybrid X25519MLKEM768 key exchange and
+refuses a classical one (server arguments in the shared datastore
+templates, `godebug tlskex=pq` in each service), and first-party access
+and service tokens are signed with ML-DSA-44. A managed datastore must
+offer the hybrid group on TLS 1.3 or the services refuse to connect;
+check that before moving one. The gateway's bundled OpenSSL offers the
+hybrid group to browsers by default once the edge terminates TLS;
+log the negotiated group there to prove it.
+
+What is still classical inside the repo's reach: the internal
+certificate chain (ECDSA CA, RSA leaves). It moves to ML-DSA once
+cert-manager issues ML-DSA keys in a stable release and the Go TLS
+client accepts an ML-DSA chain from an OpenSSL server without a
+process-wide switch, which today would also reject every third-party
+certificate. Postgres password logins additionally lose SCRAM channel
+binding against an ML-DSA server certificate until Postgres and the
+driver define it. The key exchange keeps its classical half on
+purpose: it costs nothing and is the one part whose removal could
+expose recorded traffic if the newer algorithm weakened.
+
+What follows other parties' schedules, with nothing to change here
+until they move: the public edge certificate (public CAs cannot issue
+post-quantum certificates yet; check the chain against the browsers'
+root-program rules at each issuance, since Chrome has announced it
+will stop trusting CA keys on ECDSA P-256), the sign-in providers' ID
+token signatures, the cluster's own control-plane certificates and
+service-account tokens, and the signatures on package registries and
+the Go checksum database.
 
 ## Cluster operations
 

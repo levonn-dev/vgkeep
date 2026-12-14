@@ -79,9 +79,10 @@ graph LR
 
 The browser reaches the APISIX gateway on `:8090` in dev, and the gateway publishes only the bff
 (its `ApisixRoute` applies per-IP rate limits, tight on `/api/auth/*`, looser on the rest of `/api/*`, none on
-static assets). The bff seals the session into an AES-GCM cookie and fans out to the other services through
-typed clients under `services/bff/internal/`; with `SERVE_STATIC` on (the chart default in this stack) it also
-serves the SPA bundle from its own binary, and the CDN split is
+static assets). The bff seals the session's refresh token into an AES-GCM cookie, keeps its access token sealed
+in `bff-valkey`, and fans out to the other services through typed clients under `services/bff/internal/`; with
+`SERVE_STATIC` on (the chart default in this stack) it also serves the SPA bundle from its own binary, and the
+CDN split is
 [production-paths.md#spa-delivery](production-paths.md#spa-delivery). It never verifies JWT
 signatures itself: anything that opens under its cookie key is something it sealed, and the services behind it
 (user, collection, enrichment, social) each validate the forwarded bearer against auth's
@@ -213,12 +214,13 @@ sequenceDiagram
     A->>P: code exchange, ID-token verification
     A->>U: POST /internal/users/upsert (first-seen identity) or GET /users/{userId}
     U-->>A: user id + roles
-    A-->>B: Ed25519 access JWT (5 minute TTL) + rotating refresh token
+    A-->>B: ML-DSA-44 access JWT (5 minute TTL) + rotating refresh token
     B-->>W: 302 / with the sealed session cookie
 ```
 
-The token pair never reaches the browser: the bff seals it into the cookie, and later refreshes it transparently
-through auth's `/token/refresh` behind a Valkey singleflight. The dev fixture leg short-circuits the provider dance
+The token pair never reaches the browser in the clear: the bff seals the refresh token into the cookie, keeps the
+access token sealed in `bff-valkey`, and later refreshes the pair transparently through auth's `/token/refresh`
+behind a Valkey singleflight. The dev fixture leg short-circuits the provider dance
 entirely: `GET /api/auth/login?provider=dev&user=alice` mints the fixture pair at auth's `/oauth/dev/token` and
 seals the same cookie. Wire detail: the [auth README](../services/auth/README.md) owns this flow; refresh, reuse
 revocation, and logout live in the [bff README](../services/bff/README.md).
@@ -383,7 +385,7 @@ holds no role logic; the executing service enforces role `admin` (or accepts a s
 | collection-pg | Postgres | collection | `entries`, `tags`, `entry_tags`, `saved_views`, `catalog_submissions` | entries snapshot catalog facts at creation, so collection reads stand alone |
 | social-pg | Postgres | social | `follows`, `likes`, `comments`, `activity`, `cap_events` | the graph holds ids only; targets are validated over HTTP at write time |
 | enrichment-pg | Postgres | enrichment | `products`, `igdb_raw`, `platforms`, `price_snapshots` (yearly partitions plus a default) | all third-party data lands here and nowhere else |
-| bff-valkey | Valkey | bff | session jti denylist; `/api/me` composition cache (45s); recommendations cache (1h per user); refresh singleflight lock and result | the bff owns no database: the session itself lives in the sealed cookie |
+| bff-valkey | Valkey | bff | each session's sealed access token; session jti denylist; `/api/me` composition cache (45s); recommendations cache (1h per user); refresh singleflight lock and result | the bff owns no database: the sealed cookie carries the refresh token, and a lost cache only costs each session a rotation |
 | collection-valkey | Valkey | collection | dashboard and value-history composition cache (`DASHBOARD_CACHE_TTL`, default 5m, invalidated on owner mutations) | prices are composed at read time; the cache only shortens the enrichment round trip |
 | enrichment-valkey | Valkey | enrichment | search cache (24h), product read cache (5m), platform catalog (24h) | data-provider rate limits make cold reads expensive; a restart rebuilds from providers and Postgres |
 
@@ -444,14 +446,14 @@ The shared Go modules under `libs/go/`, one concern each:
 | contract | generated typed clients and models for the service contracts (oapi-codegen), one package per contract plus shared `common` models |
 | ctrtest | the boot-once-and-cache container singleton shared by pgtest and valkeytest, plus per-test-binary database naming |
 | httpkit | HTTP server lifecycle, middleware, and RFC 9457 problem+json responses shared by all services |
-| jwtauth | validates access JWTs (Ed25519, kid-aware JWKS) and provides auth and role middleware; never mints tokens |
-| jwtauthtest | mints real, validator-accepted access tokens for tests from an in-process Ed25519 key and JWKS server |
+| jwtauth | validates access JWTs (ML-DSA-44, kid-aware JWKS), carries the ML-DSA-44 signing method, and provides auth and role middleware; never mints tokens |
+| jwtauthtest | mints real, validator-accepted access tokens for tests from an in-process ML-DSA-44 key and JWKS server |
 | metrictest | installs an OpenTelemetry ManualReader over the global MeterProvider for a test, with typed read helpers |
 | otel | bootstraps OpenTelemetry traces, metrics, and logs for services (imported aliased as `vgotel`) |
 | pgkit | constructs instrumented pgx pools and runs embedded golang-migrate migrations; health checks included |
 | pgtest | hands each test binary its own freshly created Postgres database and URL (shared container via `PGTEST_URL`, else a per-binary testcontainer) |
 | regionkit | the region tables for resolving free-text region strings against the reviewed known set, plus the canonical fold map |
-| reqtest | shared HTTP test mechanics: request building, problem+json assertions, JSON decoding, condition polling |
+| reqtest | shared HTTP test mechanics: request building, problem+json assertions, JSON decoding, condition polling, and the assertion that a binary refuses classical TLS key exchange |
 | specval | validates incoming requests against a service's embedded OpenAPI spec, answering house problem+json on schema failures |
 | valkeykit | constructs OTel-instrumented go-redis clients for per-service Valkey caches, plus the shared GetBytes/PutBytes and FailOpen idioms |
 | valkeytest | hands each test binary a live Valkey URL with its own logical database index (shared container via `VALKEYTEST_URL`, else a per-binary testcontainer) |
